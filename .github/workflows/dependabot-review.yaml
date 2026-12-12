@@ -1,0 +1,27 @@
+name: Dependabot review request
+
+# Requests a review from the repository owner on every Dependabot pull request.
+# dependabot.yml has no reviewers option, and CODEOWNERS would request the owner on
+# every pull request. This only works while a user account owns the repository: an
+# organisation cannot be requested as a reviewer.
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  request-review:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Dependabot runs start with a read-only token; this raises it for this one call.
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Request a review from the repository owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api --silent --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/requested_reviewers" -f "reviewers[]=$OWNER"
