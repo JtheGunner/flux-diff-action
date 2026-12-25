@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	codeSOPSUnreadable = "SOPSUnreadable"
+	codeSOPSUnreadable = model.CodeSOPSUnreadable
 	codeExternalSource = "ExternalSource"
 
 	categoryBrokenInBothSides = "Already broken in base and head"
@@ -49,8 +49,7 @@ func (c counts) summary() string {
 type incompleteItem struct {
 	category string
 	text     string
-	// expected marks a notice that is identical on every run (SOPS, external
-	// source). The Markdown output folds several of them into one block.
+	// expected marks a notice about a known limit (SOPS, external source). The Markdown output folds several of them into one block.
 	expected bool
 }
 

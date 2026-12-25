@@ -16,9 +16,9 @@
 #      itself and run `shasum -a 256` on it, and compare with the digest in the
 #      release's checksums file.
 #
-# Verified for v0.7.3: the digests below come from the release's *.sha256 assets
+# Verified for v0.8.0: the digests below come from the release's *.sha256 assets
 # and match the SHA-256 of the downloaded archives.
-v0.7.3 linux amd64 05d3c79447647e95329aa45c7035e7ebac3a120942972e78819deadc3bf0afeb flate_0.7.3_linux_amd64.tar.gz
-v0.7.3 linux arm64 345b8b679de439343003097b79aabec7d070c05e70eeca5c413193ba97aa368f flate_0.7.3_linux_arm64.tar.gz
-v0.7.3 darwin amd64 fc63ba93d4943f5828e724119613d1ce37b52897387aa958f5d263f291bb5db9 flate_0.7.3_darwin_amd64.tar.gz
-v0.7.3 darwin arm64 fb4aca650b55fb020dac039775975ef3ab753a4582bdd034dc8ad5c73ad47755 flate_0.7.3_darwin_arm64.tar.gz
+v0.8.0 linux amd64 76940fb6ff060e09a40e1a835fc9c5cd24e18fdd29e4e79382852821e0ac01c2 flate_0.8.0_linux_amd64.tar.gz
+v0.8.0 linux arm64 4ae502e56054ee9c5019995554856c1f6f8f44b3f6fef087704b2d31c27ab9c6 flate_0.8.0_linux_arm64.tar.gz
+v0.8.0 darwin amd64 cf78f16c81df6d399558a4e9db8cfc30d16bdf8f18647abd6e04e0e329982cc1 flate_0.8.0_darwin_amd64.tar.gz
+v0.8.0 darwin arm64 b881cfbef651084d0c9b97c6c2d60103022b43a2caeddc1d06febf93c065dd7d flate_0.8.0_darwin_arm64.tar.gz

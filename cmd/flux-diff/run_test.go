@@ -24,10 +24,11 @@ func fakeFlate(t *testing.T, stdoutFixture, stderrFixture, exitCode string) stri
 
 	script := `#!/bin/sh
 if [ "$1" = "--version" ]; then
-  echo "flate v0.7.3"
+  echo "flate v0.8.0"
   exit 0
 fi
 if [ "$1" = "build" ]; then
+  if [ -n "$FAKE_FLATE_BUILD_STDOUT" ]; then cat "$FAKE_FLATE_BUILD_STDOUT"; fi
   if [ -n "$FAKE_FLATE_BUILD_STDERR" ]; then cat "$FAKE_FLATE_BUILD_STDERR" >&2; fi
   exit "${FAKE_FLATE_BUILD_EXIT:-0}"
 fi
@@ -60,6 +61,18 @@ func fixtureAbs(t *testing.T, name string) string {
 	}
 
 	return abs
+}
+
+// emptyRepo returns a repository with one empty commit, so a result does not
+// depend on the state of the checkout the tests run in.
+func emptyRepo(t *testing.T) string {
+	t.Helper()
+
+	repo := t.TempDir()
+	gitIn(t, repo, "init", "-q", "-b", "main")
+	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
+
+	return repo
 }
 
 func execute(t *testing.T, args ...string) (stdout string, err error) {
@@ -100,7 +113,7 @@ func assertGolden(t *testing.T, name, got string) {
 func TestCLI_EndToEnd_Fixture(t *testing.T) {
 	binary := fakeFlate(t, "changes.json", "stderr-warnings.txt", "0")
 
-	out, err := execute(t, "--flate-binary", binary, "--base", "main", "--path", ".")
+	out, err := execute(t, "--flate-binary", binary, "--base", "HEAD", "--path", emptyRepo(t))
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -111,7 +124,7 @@ func TestCLI_EndToEnd_Fixture(t *testing.T) {
 func TestCLI_EndToEnd_GroupsExpectedNotices(t *testing.T) {
 	binary := fakeFlate(t, "changes.json", "stderr-grouped-warnings.txt", "0")
 
-	out, err := execute(t, "--flate-binary", binary, "--base", "main", "--path", ".")
+	out, err := execute(t, "--flate-binary", binary, "--base", "HEAD", "--path", emptyRepo(t))
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -158,7 +171,7 @@ func TestCLI_ExitCodes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			binary := fakeFlate(t, "changes.json", tc.stderr, tc.exit)
 
-			out, err := execute(t, append([]string{"--flate-binary", binary}, tc.args...)...)
+			out, err := execute(t, append([]string{"--flate-binary", binary, "--path", emptyRepo(t), "--base", "HEAD"}, tc.args...)...)
 			if out == "" {
 				t.Error("the comment must be written even when the run fails")
 			}
@@ -300,7 +313,7 @@ func hangingFlate(t *testing.T) string {
 
 	script := `#!/bin/sh
 if [ "$1" = "--version" ]; then
-  echo "flate v0.7.3"
+  echo "flate v0.8.0"
   exit 0
 fi
 exec sleep 30
@@ -343,7 +356,7 @@ func TestCLI_HangingFlate_ReportsFailedResultAndStillWritesTheComment(t *testing
 
 func TestCLI_HangingBuild_IsReportedAndKeepsTheDiff(t *testing.T) {
 	binary := fakeFlate(t, "changes.json", "", "0")
-	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'flate v0.7.3'; exit 0; fi\n" +
+	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'flate v0.8.0'; exit 0; fi\n" +
 		"if [ \"$1\" = \"build\" ]; then exec sleep 30; fi\n" +
 		"cat \"$FAKE_FLATE_STDOUT\"\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {

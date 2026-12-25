@@ -3,6 +3,7 @@ package flate
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -288,8 +289,8 @@ func TestCompareVersions(t *testing.T) {
 		a, b string
 		want int
 	}{
-		{"v0.7.3", "v0.7.3", 0},
-		{"v0.7.2", "v0.7.3", -1},
+		{"v0.8.0", "v0.8.0", 0},
+		{"v0.7.3", "v0.8.0", -1},
 		{"v0.10.0", "v0.9.9", 1},
 		{"v1.0.0", "v0.99.99", 1},
 	}
@@ -411,7 +412,7 @@ func TestRun_HangingFlate_FailsWithTimeoutError(t *testing.T) {
 func TestBuild_HangingFlate_FailsWithTimeoutError(t *testing.T) {
 	binary := hangingFlate(t, false)
 
-	_, err := Build(context.Background(), Options{Binary: binary, Path: ".", Timeout: 200 * time.Millisecond})
+	_, _, err := Build(context.Background(), Options{Binary: binary, Path: ".", Timeout: 200 * time.Millisecond})
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("error = %v, want ErrTimeout", err)
 	}
@@ -445,5 +446,17 @@ func TestRun_CancelledContext_IsNotReportedAsTimeout(t *testing.T) {
 func TestRun_DefaultTimeoutApplies(t *testing.T) {
 	if DefaultTimeout != 10*time.Minute {
 		t.Errorf("DefaultTimeout = %s, want 10m", DefaultTimeout)
+	}
+}
+
+func TestLimitedBuffer_CopyRespectsTheLimit(t *testing.T) {
+	buffer := limitedBuffer{limit: 4}
+	// Without WriteTo on the source, io.Copy looks for ReadFrom on the target.
+	source := struct{ io.Reader }{strings.NewReader("too long")}
+	if _, err := io.Copy(&buffer, source); err != nil {
+		t.Fatal(err)
+	}
+	if !buffer.exceeded || len(buffer.Bytes()) > 4 {
+		t.Errorf("exceeded = %t with %d bytes, want the limit to hold", buffer.exceeded, len(buffer.Bytes()))
 	}
 }

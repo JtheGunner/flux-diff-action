@@ -42,6 +42,8 @@ var (
 	ErrVersionTooOld = errors.New("flate version is below the supported minimum")
 	// ErrOutputTooLarge means flate printed more than the supported amount.
 	ErrOutputTooLarge = errors.New("flate output exceeds the size limit")
+	// ErrStdoutTooLarge is the ErrOutputTooLarge of stdout alone.
+	ErrStdoutTooLarge = fmt.Errorf("%w (stdout)", ErrOutputTooLarge)
 	// ErrTimeout means a flate process ran longer than Options.Timeout and was
 	// killed.
 	ErrTimeout = errors.New("flate timed out")
@@ -96,7 +98,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("refusing to run flate: %w", err)
 	}
 
-	stdout, stderr, exitCode, err := execute(ctx, binary, args, true, opts.timeout())
+	stdout, stderr, exitCode, err := execute(ctx, binary, args, opts.timeout())
 	if err != nil {
 		return Result{}, err
 	}
@@ -128,7 +130,7 @@ func buildArgs(opts Options) []string {
 }
 
 func checkVersion(ctx context.Context, binary string, timeout time.Duration) error {
-	stdout, _, exitCode, err := execute(ctx, binary, []string{"--version"}, true, timeout)
+	stdout, _, exitCode, err := execute(ctx, binary, []string{"--version"}, timeout)
 	if err != nil {
 		return err
 	}
@@ -156,9 +158,8 @@ func checkVersion(ctx context.Context, binary string, timeout time.Duration) err
 
 // execute runs the binary and returns its streams and exit code. A non-zero
 // exit code is not an error; failing to start or finish the process is.
-// Without keepStdout, stdout is discarded unread and returned empty. A process
-// still running after timeout is killed and reported as ErrTimeout.
-func execute(ctx context.Context, binary string, args []string, keepStdout bool, timeout time.Duration) (stdout, stderr []byte, exitCode int, err error) {
+// A process still running after timeout is killed and reported as ErrTimeout.
+func execute(ctx context.Context, binary string, args []string, timeout time.Duration) (stdout, stderr []byte, exitCode int, err error) {
 	var outBuf, errBuf limitedBuffer
 	outBuf.limit, errBuf.limit = maxOutputBytes, maxOutputBytes
 
@@ -168,9 +169,7 @@ func execute(ctx context.Context, binary string, args []string, keepStdout bool,
 	cmd := exec.CommandContext(runCtx, binary, args...)
 	cmd.WaitDelay = killGracePeriod
 	cmd.Env = environmentWithoutFlateVariables(os.Environ())
-	if keepStdout {
-		cmd.Stdout = &outBuf
-	}
+	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 
 	runErr := cmd.Run()
@@ -181,17 +180,21 @@ func execute(ctx context.Context, binary string, args []string, keepStdout bool,
 	if ctx.Err() != nil {
 		return nil, nil, 0, fmt.Errorf("flate run aborted: %w", ctx.Err())
 	}
-	if outBuf.exceeded || errBuf.exceeded {
+	if errBuf.exceeded {
 		return nil, nil, 0, ErrOutputTooLarge
+	}
+	if outBuf.exceeded {
+		outBuf.kept.Reset()
+		err = ErrStdoutTooLarge
 	}
 
 	if runErr == nil {
-		return outBuf.Bytes(), errBuf.Bytes(), 0, nil
+		return outBuf.Bytes(), errBuf.Bytes(), 0, err
 	}
 
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {
-		return outBuf.Bytes(), errBuf.Bytes(), exitErr.ExitCode(), nil
+		return outBuf.Bytes(), errBuf.Bytes(), exitErr.ExitCode(), err
 	}
 
 	if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, fs.ErrNotExist) || errors.Is(runErr, fs.ErrPermission) {
@@ -201,20 +204,25 @@ func execute(ctx context.Context, binary string, args []string, keepStdout bool,
 	return nil, nil, 0, fmt.Errorf("start flate %q: %w", binary, runErr)
 }
 
-// limitedBuffer keeps at most limit bytes and records when more arrived.
+// limitedBuffer keeps at most limit bytes and records when more arrived. The
+// buffer is not embedded: io.Copy would use its ReadFrom and skip the limit.
 type limitedBuffer struct {
-	bytes.Buffer
+	kept     bytes.Buffer
 	limit    int
 	exceeded bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > b.limit {
+	if b.exceeded || b.kept.Len()+len(p) > b.limit {
 		b.exceeded = true
 		return len(p), nil
 	}
 
-	return b.Buffer.Write(p)
+	return b.kept.Write(p)
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	return b.kept.Bytes()
 }
 
 // environmentWithoutFlateVariables drops every FLATE_* variable. flate reads

@@ -18,6 +18,7 @@ import (
 	"github.com/JtheGunner/flux-diff-action/internal/gitrev"
 	"github.com/JtheGunner/flux-diff-action/internal/guard"
 	"github.com/JtheGunner/flux-diff-action/internal/model"
+	"github.com/JtheGunner/flux-diff-action/internal/sops"
 )
 
 // Output formats accepted by --format.
@@ -48,7 +49,7 @@ type runOptions struct {
 	// configBaseRev reads the configuration from this git revision instead of
 	// the working tree, so a PR cannot weaken its own checks.
 	configBaseRev string
-	// repoRoot is the trusted repository root for --config-base-rev; it
+	// repoRoot is the trusted repository root for --config-base-rev and the SOPS checks; it
 	// defaults to $GITHUB_WORKSPACE, then to the repository that holds --path.
 	repoRoot string
 	// configName is the configuration file name looked up with configBaseRev.
@@ -92,7 +93,7 @@ func addRunFlags(cmd *cobra.Command, opts *runOptions) {
 	flags.StringVar(&opts.format, "format", formatMarkdown, "output format: markdown, text or json")
 	flags.StringVar(&opts.config, "config", "", "configuration file (default: .flux-diff.yaml in --path, optional; a missing --config file is an error)")
 	flags.StringVar(&opts.configBaseRev, "config-base-rev", "", "read the configuration from this git revision (run in --path) instead of the working tree; a missing file means defaults")
-	flags.StringVar(&opts.repoRoot, "repo-root", "", "trusted repository root for --config-base-rev (default: $GITHUB_WORKSPACE, else the repository holding --path)")
+	flags.StringVar(&opts.repoRoot, "repo-root", "", "trusted repository root for --config-base-rev and the SOPS checks (default: $GITHUB_WORKSPACE, else the repository holding --path)")
 	flags.StringVar(&opts.configName, "config-name", config.FileName, "configuration file name used with --config-base-rev, relative to --path")
 	flags.IntVar(&opts.maxSize, "max-size", 0, "maximum Markdown length in characters (default 65000)")
 	flags.StringVar(&opts.output, "output", "", "write the report to this file instead of stdout")
@@ -125,18 +126,24 @@ func runDiff(ctx context.Context, opts runOptions, out io.Writer) error {
 	raw, err := flate.Run(ctx, flate.Options{
 		Binary: opts.flateBinary, Path: opts.path, Base: opts.base, Args: cfg.FlateArgs(), Timeout: opts.flateTimeout,
 	})
+	fromFlate := raw.Warnings
 	if errors.Is(err, flate.ErrTimeout) {
 		raw = timeoutResult("diff", opts.flateTimeout)
 	} else if err != nil {
 		return fmt.Errorf("run flate: %w", err)
 	} else {
-		raw.BrokenInBothSides, err = findBrokenInBothSides(ctx, opts, cfg, raw)
+		var manifests []byte
+		raw.BrokenInBothSides, manifests, err = buildHead(ctx, opts, cfg, raw)
 		if errors.Is(err, flate.ErrTimeout) {
 			raw.Failures = append(raw.Failures, timeoutFailure("build", opts.flateTimeout))
-		} else if err != nil {
+		} else if err != nil && !errors.Is(err, flate.ErrStdoutTooLarge) {
 			return err
+		} else {
+			raw.Warnings = append(raw.Warnings, unresolvedWarnings(ctx, opts, cfg, manifests, err)...)
 		}
 	}
+
+	raw.Warnings = append(raw.Warnings, sopsWarnings(ctx, opts, fromFlate)...)
 
 	// Mask before anything is formatted, written or put into an error.
 	masked := masker.MaskResult(raw)
@@ -153,18 +160,137 @@ func runDiff(ctx context.Context, opts runOptions, out io.Writer) error {
 	return nil
 }
 
-// findBrokenInBothSides builds the head once more: flate's diff stays silent
+// buildHead builds the head once more and also returns its manifests: flate's diff stays silent
 // for a unit that fails identically in base and head, a build does not. The
 // head failures the diff did not report are those units.
-func findBrokenInBothSides(ctx context.Context, opts runOptions, cfg config.Config, diff model.Result) ([]model.BrokenUnit, error) {
-	built, err := flate.Build(ctx, flate.Options{
+func buildHead(ctx context.Context, opts runOptions, cfg config.Config, diff model.Result) ([]model.BrokenUnit, []byte, error) {
+	built, manifests, err := flate.Build(ctx, flate.Options{
 		Binary: opts.flateBinary, Path: opts.path, Args: cfg.BuildArgs(), Timeout: opts.flateTimeout,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("run flate build: %w", err)
+		err = fmt.Errorf("run flate build: %w", err)
 	}
 
-	return flate.BrokenInBothSides(diff.Failures, built), nil
+	return flate.BrokenInBothSides(diff.Failures, built), manifests, err
+}
+
+// unresolvedWarnings reports every unit that reads an encrypted object without a
+// stand-in in supply. flate renders such a unit with empty or placeholder values
+// and says nothing, so its diff would look complete. buildErr says why manifests
+// are missing; that only matters in a repository with encrypted files.
+func unresolvedWarnings(ctx context.Context, opts runOptions, cfg config.Config, manifests []byte, buildErr error) []model.Warning {
+	root, err := repositoryRoot(ctx, opts)
+	var references []sops.Reference
+	if err == nil && buildErr == nil {
+		references, err = sops.UnresolvedReferences(ctx, root, opts.path, manifests, cfg.Supply)
+	} else if err == nil {
+		var encrypted bool
+		if encrypted, err = sops.AnyEncrypted(ctx, root); err == nil && encrypted {
+			err = buildErr
+		}
+	}
+	if err != nil {
+		return []model.Warning{{
+			Code:    model.CodeSOPSUnreadable,
+			Message: fmt.Sprintf("units that read SOPS-encrypted objects could not be determined: %v", err),
+		}}
+	}
+
+	warnings := make([]model.Warning, 0, len(references))
+	for _, reference := range references {
+		warnings = append(warnings, model.Warning{
+			Code: model.CodeSOPSUnreadable, Kind: reference.Kind, Namespace: reference.Namespace, Name: reference.Name,
+			Message: fmt.Sprintf("reads the SOPS-encrypted %s, which is never decrypted, so its values are missing in the rendered result; add a stand-in under supply in %s", reference.Source(), config.FileName),
+		})
+	}
+
+	return warnings
+}
+
+// repositoryRoot returns the trusted repository root. --path may hold files of a
+// pull request, so a root that the runner knows wins over looking it up there.
+func repositoryRoot(ctx context.Context, opts runOptions) (string, error) {
+	if opts.repoRoot != "" {
+		return opts.repoRoot, nil
+	}
+	if workspace := os.Getenv("GITHUB_WORKSPACE"); workspace != "" {
+		return workspace, nil
+	}
+
+	return gitrev.ResolveRoot(ctx, opts.path)
+}
+
+// sopsWarnings reports every SOPS-encrypted object that differs between the base
+// and the working tree. flate's output never shows them, so without this check
+// a pull request that only changes an encrypted Secret would read as "no
+// changes". A check that cannot run is reported as well. Objects flate already
+// named in reported are left out.
+func sopsWarnings(ctx context.Context, opts runOptions, reported []model.Warning) []model.Warning {
+	changes, err := changedSOPSObjects(ctx, opts)
+	if err != nil {
+		return []model.Warning{{
+			Code:    model.CodeSOPSUnreadable,
+			Message: fmt.Sprintf("changes to SOPS-encrypted files could not be checked: %v", err),
+		}}
+	}
+
+	type object struct{ kind, namespace, name string }
+	named := map[object]bool{}
+	for _, warning := range reported {
+		if warning.Code == model.CodeSOPSUnreadable {
+			named[object{warning.Kind, warning.Namespace, warning.Name}] = true
+		}
+	}
+
+	var warnings []model.Warning
+	for _, change := range changes {
+		if named[object{change.Kind, change.Namespace, change.Name}] {
+			continue
+		}
+		warnings = append(warnings, model.Warning{
+			Code: model.CodeSOPSUnreadable, Kind: change.Kind, Namespace: change.Namespace, Name: change.Name,
+			Message: describeSOPSChange(change),
+		})
+	}
+
+	return warnings
+}
+
+func describeSOPSChange(change sops.Change) string {
+	switch {
+	case change.Kind == sops.KindSymlink:
+		return fmt.Sprintf("symlink %s; it is not followed, so SOPS-encrypted files behind it are not compared", change.Status)
+	case change.Status == sops.StatusUnreadable:
+		return "the changed file could not be read, so SOPS-encrypted data in it is not compared"
+	case change.Status == sops.StatusMoved:
+		return "SOPS-encrypted data moved to another file; the content is the same"
+	default:
+		return fmt.Sprintf("SOPS-encrypted data %s; it is never decrypted, so the difference is not shown", change.Status)
+	}
+}
+
+// changedSOPSObjects compares with opts.base. Without one flate picks its own
+// baseline, which is not known here: that is only an error when the repository
+// holds encrypted files at all.
+func changedSOPSObjects(ctx context.Context, opts runOptions) ([]sops.Change, error) {
+	root, err := repositoryRoot(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	if opts.base != "" {
+		return sops.Changes(ctx, root, opts.base)
+	}
+
+	encrypted, err := sops.AnyEncrypted(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	if encrypted {
+		return nil, errors.New("no --base given")
+	}
+
+	return nil, nil
 }
 
 // timeoutResult is the outcome of a run whose flate process was killed after
@@ -213,16 +339,9 @@ func loadConfig(opts runOptions) (config.Config, error) {
 // missing file means defaults; symlinks are rejected.
 func loadBaseConfig(opts runOptions) (config.Config, error) {
 	ctx := context.Background()
-	root := opts.repoRoot
-	if root == "" {
-		root = os.Getenv("GITHUB_WORKSPACE")
-	}
-	if root == "" {
-		resolved, err := gitrev.ResolveRoot(ctx, opts.path)
-		if err != nil {
-			return config.Config{}, fmt.Errorf("load %s from --config-base-rev: %w", opts.configName, err)
-		}
-		root = resolved
+	root, err := repositoryRoot(ctx, opts)
+	if err != nil {
+		return config.Config{}, fmt.Errorf("load %s from --config-base-rev: %w", opts.configName, err)
 	}
 
 	data, err := gitrev.ReadFile(ctx, root, opts.path, opts.configBaseRev, opts.configName)

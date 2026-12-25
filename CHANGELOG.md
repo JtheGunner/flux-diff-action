@@ -13,6 +13,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run time of each flate process. A hung flate is killed and the comment reports
   the run as failed with the reason, instead of the job hanging until its own
   time limit with no comment.
+- Every SOPS-encrypted object that differs between base and head is named as
+  "SOPS (partial)", also when it is new, moved, removed or in an untracked file. flux-diff
+  compares the ciphertext itself, because flate 0.8 no longer mentions encrypted
+  Secrets that are skipped in its output. Nothing is decrypted and only kind,
+  namespace and name (or the file path) are shown. A changed symlink in a
+  repository with encrypted files is named as well, because links are not followed.
+- A HelmRelease or Kustomization that reads a SOPS-encrypted Secret or ConfigMap
+  without a stand-in under `supply` is named as "SOPS (partial)". flate 0.8 renders
+  it with empty or placeholder values and prints no warning.
+
+### Changed
+
+- flate is bumped from v0.7.3 to v0.8.0, which is now also the minimum version.
+  v0.8.1 to v0.8.3 are left out on purpose: `flate build` reports existing
+  Kustomizations as "not found" there.
+- Encrypted Secrets that a pull request does not touch and that no unit reads
+  without a stand-in no longer add a notice to every comment, and `--strict` no
+  longer fails because of them.
+- The SOPS checks and `--config-base-rev` use the same repository root:
+  `--repo-root`, then `$GITHUB_WORKSPACE`, then the repository that holds `--path`.
+
+### Fixed
+
+- `flate diff` no longer hangs when a SOPS-encrypted Secret and a `supply` Secret
+  have the same name and the rendered HelmRelease changes.
+- The limit of 256 MiB for the output of flate is enforced. If only the output of
+  the extra `flate build` is larger, the report keeps the diff.
 
 ## [0.2.0] - 2026-11-16
 

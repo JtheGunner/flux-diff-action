@@ -172,7 +172,7 @@ func git(ctx context.Context, dir, ceilingRoot string, limit int64, args ...stri
 		return nil, fmt.Errorf("read git %s output: %w", args[0], readErr)
 	}
 	if exceeded {
-		return nil, fmt.Errorf("git %s output exceeds %d bytes", args[0], limit)
+		return nil, fmt.Errorf("git %s: %w of %d bytes", args[0], ErrTooLarge, limit)
 	}
 	if waitErr != nil {
 		// git's own message (bad revision, not a repository) never holds file

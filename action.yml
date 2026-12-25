@@ -21,7 +21,7 @@ inputs:
   flate-version:
     description: flate release to download. Only versions with a checksum built into flux-diff are accepted.
     required: false
-    default: v0.7.3
+    default: v0.8.0
   path:
     description: Directory of the Flux manifests, relative to the workspace.
     required: false

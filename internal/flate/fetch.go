@@ -84,7 +84,7 @@ func parseChecksums(text string) ([]Asset, error) {
 
 // FetchOptions configures Fetch.
 type FetchOptions struct {
-	// Version is the flate release, for example v0.7.3.
+	// Version is the flate release, for example v0.8.0.
 	Version string
 	// Dest is the directory that receives the flate executable.
 	Dest string

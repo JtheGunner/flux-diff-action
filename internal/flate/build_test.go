@@ -1,6 +1,7 @@
 package flate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -101,7 +102,7 @@ func TestBrokenInBothSides(t *testing.T) {
 func TestBuild_ExitOneWithoutReadableFailure_FailsWithoutLeakingOutput(t *testing.T) {
 	binary := fakeFlate(t, "flate version "+MinVersion, "", "build-stderr-unrecognised.txt", "1")
 
-	units, err := Build(context.Background(), Options{Binary: binary})
+	units, _, err := Build(context.Background(), Options{Binary: binary})
 	if !errors.Is(err, ErrBuildFailureUnreadable) {
 		t.Fatalf("error = %v, want ErrBuildFailureUnreadable", err)
 	}
@@ -116,28 +117,31 @@ func TestBuild_ExitOneWithoutReadableFailure_FailsWithoutLeakingOutput(t *testin
 func TestBuild_ExitZeroIsClean(t *testing.T) {
 	binary := fakeFlate(t, "flate version "+MinVersion, "", "", "0")
 
-	units, err := Build(context.Background(), Options{Binary: binary})
+	units, _, err := Build(context.Background(), Options{Binary: binary})
 	if err != nil || len(units) != 0 {
 		t.Errorf("units = %+v, err = %v, want a clean result", units, err)
 	}
 }
 
-func TestBuild_ReturnsFailuresAndReadsOnlyStderr(t *testing.T) {
+func TestBuild_ReturnsFailuresAndManifests(t *testing.T) {
 	binary := fakeFlate(t, "flate version "+MinVersion, "changes.json", "build-stderr-broken.txt", "1")
 
-	units, err := Build(context.Background(), Options{Binary: binary})
+	units, manifests, err := Build(context.Background(), Options{Binary: binary})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 	if len(units) != 1 || units[0].Name != "broken-app" {
 		t.Errorf("units = %+v", units)
 	}
+	if !bytes.Equal(manifests, readFixture(t, "changes.json")) {
+		t.Errorf("manifests = %q, want the output of flate", manifests)
+	}
 }
 
 func TestBuild_UnexpectedExitCode_ReturnsError(t *testing.T) {
 	binary := fakeFlate(t, "flate version "+MinVersion, "", "", "2")
 
-	if _, err := Build(context.Background(), Options{Binary: binary}); err == nil {
+	if _, _, err := Build(context.Background(), Options{Binary: binary}); err == nil {
 		t.Fatal("want an error for exit code 2")
 	}
 }
@@ -150,7 +154,7 @@ func TestBuild_ForcesSkipKindsAndUsesBuildSubcommand(t *testing.T) {
 		t.Fatalf("write fake binary: %v", err)
 	}
 
-	if _, err := Build(context.Background(), Options{Binary: binary, Path: "clusters/prod"}); err != nil {
+	if _, _, err := Build(context.Background(), Options{Binary: binary, Path: "clusters/prod"}); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 
@@ -167,7 +171,7 @@ func TestBuild_ForcesSkipKindsAndUsesBuildSubcommand(t *testing.T) {
 func TestBuild_RejectsArgsRemovingSecretFromSkipKinds(t *testing.T) {
 	binary := fakeFlate(t, "flate version "+MinVersion, "", "", "0")
 
-	if _, err := Build(context.Background(), Options{Binary: binary, Args: []string{"--skip-kinds="}}); err == nil {
+	if _, _, err := Build(context.Background(), Options{Binary: binary, Args: []string{"--skip-kinds="}}); err == nil {
 		t.Fatal("want error when --skip-kinds drops Secret")
 	}
 }

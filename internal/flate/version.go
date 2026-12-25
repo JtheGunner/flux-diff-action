@@ -9,11 +9,16 @@ import (
 
 // PinnedVersion is the flate release this project is tested against. CI and
 // the Action download exactly this version.
-const PinnedVersion = "v0.7.3"
+//
+// v0.8.1 to v0.8.3 are not usable: "flate build" fails there with "not found"
+// for Kustomizations that exist and that "flate diff" renders, so they would be
+// reported as already broken in base and head on every run.
+const PinnedVersion = "v0.8.0"
 
 // MinVersion is the oldest flate release whose JSON and stderr formats are
-// supported.
-const MinVersion = "v0.7.3"
+// supported. Older releases can hang on a SOPS-encrypted Secret that is also
+// supplied (testdata/repro/flate-sops-supply-hang).
+const MinVersion = "v0.8.0"
 
 var versionPattern = regexp.MustCompile(`v?(\d+)\.(\d+)\.(\d+)`)
 

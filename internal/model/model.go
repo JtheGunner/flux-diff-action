@@ -36,8 +36,12 @@ type Change struct {
 	New        json.RawMessage `json:"new,omitempty"`
 }
 
-// Warning is a non-fatal finding flate reports on stderr, for example
-// SOPSUnreadable, ExternalSource or UnrelatedFailure.
+// CodeSOPSUnreadable is the warning code for SOPS-encrypted data that cannot be
+// compared. flate uses it, and so does flux-diff's own check of changed files.
+const CodeSOPSUnreadable = "SOPSUnreadable"
+
+// Warning is a non-fatal finding, for example SOPSUnreadable, ExternalSource or
+// UnrelatedFailure. Most come from flate's stderr.
 type Warning struct {
 	Code      string
 	Snapshot  string // "orig" or "current"; empty when flate did not say
