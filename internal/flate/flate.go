@@ -96,7 +96,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("refusing to run flate: %w", err)
 	}
 
-	stdout, stderr, exitCode, err := execute(ctx, binary, args, true, opts.timeout())
+	stdout, stderr, exitCode, err := execute(ctx, binary, args, opts.timeout())
 	if err != nil {
 		return Result{}, err
 	}
@@ -128,7 +128,7 @@ func buildArgs(opts Options) []string {
 }
 
 func checkVersion(ctx context.Context, binary string, timeout time.Duration) error {
-	stdout, _, exitCode, err := execute(ctx, binary, []string{"--version"}, true, timeout)
+	stdout, _, exitCode, err := execute(ctx, binary, []string{"--version"}, timeout)
 	if err != nil {
 		return err
 	}
@@ -156,9 +156,8 @@ func checkVersion(ctx context.Context, binary string, timeout time.Duration) err
 
 // execute runs the binary and returns its streams and exit code. A non-zero
 // exit code is not an error; failing to start or finish the process is.
-// Without keepStdout, stdout is discarded unread and returned empty. A process
-// still running after timeout is killed and reported as ErrTimeout.
-func execute(ctx context.Context, binary string, args []string, keepStdout bool, timeout time.Duration) (stdout, stderr []byte, exitCode int, err error) {
+// A process still running after timeout is killed and reported as ErrTimeout.
+func execute(ctx context.Context, binary string, args []string, timeout time.Duration) (stdout, stderr []byte, exitCode int, err error) {
 	var outBuf, errBuf limitedBuffer
 	outBuf.limit, errBuf.limit = maxOutputBytes, maxOutputBytes
 
@@ -168,9 +167,7 @@ func execute(ctx context.Context, binary string, args []string, keepStdout bool,
 	cmd := exec.CommandContext(runCtx, binary, args...)
 	cmd.WaitDelay = killGracePeriod
 	cmd.Env = environmentWithoutFlateVariables(os.Environ())
-	if keepStdout {
-		cmd.Stdout = &outBuf
-	}
+	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 
 	runErr := cmd.Run()

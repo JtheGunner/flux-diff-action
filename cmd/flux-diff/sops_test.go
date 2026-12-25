@@ -148,3 +148,51 @@ func TestCLI_NoBaseAndNoSOPSFiles_StaysClean(t *testing.T) {
 		t.Errorf("err = %v, output:\n%s", err, out)
 	}
 }
+
+// flate 0.8 renders a unit that reads an encrypted Secret with empty values and
+// prints no warning.
+func TestCLI_UnitReadsSOPSSecret_IsPartialUntilSupplied(t *testing.T) {
+	repo := sopsRepo(t)
+	t.Setenv("FAKE_FLATE_BUILD_STDOUT", writeFile(t, t.TempDir(), "build.yaml", `---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: app, namespace: demo}
+spec:
+  values: {token: FAKE-DO-NOT-USE-build}
+  valuesFrom: [{kind: Secret, name: db}]
+`))
+	run := func() (string, error) {
+		return execute(t, "--flate-binary", fakeFlate(t, "changes.json", "", "0"), "--path", repo, "--base", "HEAD", "--format", "text", "--strict")
+	}
+
+	out, err := run()
+	if err == nil || !strings.Contains(err.Error(), "result is partial") {
+		t.Errorf("--strict error = %v, want a partial result", err)
+	}
+	if !strings.Contains(out, "HelmRelease demo/app: reads the SOPS-encrypted Secret demo/db") || strings.Contains(out, "FAKE-DO-NOT-USE-build") {
+		t.Errorf("want a notice without values:\n%s", out)
+	}
+
+	writeFile(t, repo, "supply.yaml", "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: demo}\nstringData: {password: \"\"}\n")
+	writeFile(t, repo, ".flux-diff.yaml", "supply: [supply.yaml]\n")
+	if out, err := run(); err != nil || strings.Contains(out, "SOPS") {
+		t.Errorf("a supplied Secret needs no notice: %v\n%s", err, out)
+	}
+}
+
+func TestCLI_RepositoryInsidePath_DoesNotHideSOPSChanges(t *testing.T) {
+	repo := sopsRepo(t)
+	apps := filepath.Join(repo, "apps")
+	if err := os.Mkdir(apps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, apps, "init", "-q", "-b", "main")
+	gitIn(t, apps, "commit", "-q", "--allow-empty", "-m", "other")
+	writeFile(t, repo, "secret.yaml", sopsSecret("db", "RkFLRS1ETy1OT1QtVVNFLTI="))
+
+	t.Setenv("GITHUB_WORKSPACE", repo)
+	out, err := execute(t, "--flate-binary", fakeFlate(t, "no-changes.json", "", "0"), "--path", apps, "--base", "HEAD")
+	if err != nil || !strings.Contains(out, "Secret demo/db") {
+		t.Errorf("the change in the trusted repository is missing: %v\n%s", err, out)
+	}
+}

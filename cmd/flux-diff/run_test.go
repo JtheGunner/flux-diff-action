@@ -28,6 +28,7 @@ if [ "$1" = "--version" ]; then
   exit 0
 fi
 if [ "$1" = "build" ]; then
+  if [ -n "$FAKE_FLATE_BUILD_STDOUT" ]; then cat "$FAKE_FLATE_BUILD_STDOUT"; fi
   if [ -n "$FAKE_FLATE_BUILD_STDERR" ]; then cat "$FAKE_FLATE_BUILD_STDERR" >&2; fi
   exit "${FAKE_FLATE_BUILD_EXIT:-0}"
 fi

@@ -25,21 +25,21 @@ var (
 )
 
 // Build runs `flate build` on the head and returns the units it could not
-// render. Only stderr is read: the rendered manifests on stdout are discarded
-// unread, and the error text of each unit is dropped while parsing (see
-// model.BrokenUnit). opts.Base is ignored and opts.Args must only hold flags that
+// render, and the rendered manifests. The manifests are not masked: callers may
+// only take names from them. The error text of each unit is dropped while
+// parsing (see model.BrokenUnit). opts.Base is ignored and opts.Args must only hold flags that
 // `flate build` accepts.
 //
 // Exit code 1 means some units failed; any other non-zero exit code is an
 // error. Error messages never embed flate's stderr content.
-func Build(ctx context.Context, opts Options) ([]model.BrokenUnit, error) {
+func Build(ctx context.Context, opts Options) (units []model.BrokenUnit, manifests []byte, err error) {
 	binary := opts.Binary
 	if binary == "" {
 		binary = defaultBinary
 	}
 
 	if err := checkVersion(ctx, binary, opts.timeout()); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	args := []string{"build", "--no-progress"}
@@ -47,26 +47,26 @@ func Build(ctx context.Context, opts Options) ([]model.BrokenUnit, error) {
 		args = append(args, "-p", opts.Path)
 	}
 
-	args, err := guard.EnforceSkipKinds(append(args, opts.Args...))
+	args, err = guard.EnforceSkipKinds(append(args, opts.Args...))
 	if err != nil {
-		return nil, fmt.Errorf("refusing to run flate: %w", err)
+		return nil, nil, fmt.Errorf("refusing to run flate: %w", err)
 	}
 
-	_, stderr, exitCode, err := execute(ctx, binary, args, false, opts.timeout())
+	manifests, stderr, exitCode, err := execute(ctx, binary, args, opts.timeout())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if exitCode != 0 && exitCode != 1 {
-		return nil, fmt.Errorf("flate build exited with unexpected code %d", exitCode)
+		return nil, nil, fmt.Errorf("flate build exited with unexpected code %d", exitCode)
 	}
 
-	units := parseBuildFailures(string(stderr))
+	units = parseBuildFailures(string(stderr))
 	if exitCode == 1 && len(units) == 0 {
-		return nil, ErrBuildFailureUnreadable
+		return nil, nil, ErrBuildFailureUnreadable
 	}
 
-	return units, nil
+	return units, manifests, nil
 }
 
 // parseBuildFailures reads the failed units, and the units each one blocks,

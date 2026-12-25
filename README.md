@@ -225,8 +225,8 @@ allowMissingKinds: [Certificate]
   `password` is not masked because a value like `word` exists. Limit: a secret
   value shorter than 8 characters that is embedded in a key name stays visible
   there. Keys inside `Secret` objects are always masked strictly.
-- flux-diff never decrypts SOPS. Encrypted inputs stay unresolved, and every
-  SOPS-encrypted object that a pull request changes is reported as partial.
+- flux-diff never decrypts SOPS. Every SOPS-encrypted object that a pull request
+  changes, and every unit that reads one without a stand-in, is reported as partial.
 
 Honest limits:
 
@@ -238,6 +238,13 @@ Honest limits:
   the comment reports the run as failed with the reason, instead of the job
   hanging until its own time limit. Raise `flate-timeout` for repositories that
   render very large Helm charts; set the job's `timeout-minutes` above it.
+- **Units that read encrypted values.** flate renders a HelmRelease (`valuesFrom`)
+  or Kustomization (`substituteFrom`) that reads a SOPS-encrypted Secret or
+  ConfigMap with empty or placeholder values. flux-diff names each such unit in
+  every comment, also when the pull request does not touch it. List a stand-in with
+  dummy values under `supply` to render it and to remove the notice. Not
+  recognised: Secrets that a kustomize generator builds from encrypted files or
+  that a name prefix or suffix renames.
 - **SOPS is not diffable.** Only ciphertext is available, so changes inside
   encrypted values cannot be shown. flux-diff compares the encrypted files of the
   whole repository with the base revision and names every object that was added,

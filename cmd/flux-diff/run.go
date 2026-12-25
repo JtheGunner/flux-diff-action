@@ -49,7 +49,7 @@ type runOptions struct {
 	// configBaseRev reads the configuration from this git revision instead of
 	// the working tree, so a PR cannot weaken its own checks.
 	configBaseRev string
-	// repoRoot is the trusted repository root for --config-base-rev; it
+	// repoRoot is the trusted repository root for --config-base-rev and the SOPS checks; it
 	// defaults to $GITHUB_WORKSPACE, then to the repository that holds --path.
 	repoRoot string
 	// configName is the configuration file name looked up with configBaseRev.
@@ -93,7 +93,7 @@ func addRunFlags(cmd *cobra.Command, opts *runOptions) {
 	flags.StringVar(&opts.format, "format", formatMarkdown, "output format: markdown, text or json")
 	flags.StringVar(&opts.config, "config", "", "configuration file (default: .flux-diff.yaml in --path, optional; a missing --config file is an error)")
 	flags.StringVar(&opts.configBaseRev, "config-base-rev", "", "read the configuration from this git revision (run in --path) instead of the working tree; a missing file means defaults")
-	flags.StringVar(&opts.repoRoot, "repo-root", "", "trusted repository root for --config-base-rev (default: $GITHUB_WORKSPACE, else the repository holding --path)")
+	flags.StringVar(&opts.repoRoot, "repo-root", "", "trusted repository root for --config-base-rev and the SOPS checks (default: $GITHUB_WORKSPACE, else the repository holding --path)")
 	flags.StringVar(&opts.configName, "config-name", config.FileName, "configuration file name used with --config-base-rev, relative to --path")
 	flags.IntVar(&opts.maxSize, "max-size", 0, "maximum Markdown length in characters (default 65000)")
 	flags.StringVar(&opts.output, "output", "", "write the report to this file instead of stdout")
@@ -131,11 +131,14 @@ func runDiff(ctx context.Context, opts runOptions, out io.Writer) error {
 	} else if err != nil {
 		return fmt.Errorf("run flate: %w", err)
 	} else {
-		raw.BrokenInBothSides, err = findBrokenInBothSides(ctx, opts, cfg, raw)
+		var manifests []byte
+		raw.BrokenInBothSides, manifests, err = buildHead(ctx, opts, cfg, raw)
 		if errors.Is(err, flate.ErrTimeout) {
 			raw.Failures = append(raw.Failures, timeoutFailure("build", opts.flateTimeout))
 		} else if err != nil {
 			return err
+		} else {
+			raw.Warnings = append(raw.Warnings, unresolvedWarnings(ctx, opts, cfg, manifests)...)
 		}
 	}
 
@@ -156,18 +159,58 @@ func runDiff(ctx context.Context, opts runOptions, out io.Writer) error {
 	return nil
 }
 
-// findBrokenInBothSides builds the head once more: flate's diff stays silent
+// buildHead builds the head once more and also returns its manifests: flate's diff stays silent
 // for a unit that fails identically in base and head, a build does not. The
 // head failures the diff did not report are those units.
-func findBrokenInBothSides(ctx context.Context, opts runOptions, cfg config.Config, diff model.Result) ([]model.BrokenUnit, error) {
-	built, err := flate.Build(ctx, flate.Options{
+func buildHead(ctx context.Context, opts runOptions, cfg config.Config, diff model.Result) ([]model.BrokenUnit, []byte, error) {
+	built, manifests, err := flate.Build(ctx, flate.Options{
 		Binary: opts.flateBinary, Path: opts.path, Args: cfg.BuildArgs(), Timeout: opts.flateTimeout,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("run flate build: %w", err)
+		return nil, nil, fmt.Errorf("run flate build: %w", err)
 	}
 
-	return flate.BrokenInBothSides(diff.Failures, built), nil
+	return flate.BrokenInBothSides(diff.Failures, built), manifests, nil
+}
+
+// unresolvedWarnings reports every unit that reads an encrypted object without a
+// stand-in in supply. flate renders such a unit with empty or placeholder values
+// and says nothing, so its diff would look complete.
+func unresolvedWarnings(ctx context.Context, opts runOptions, cfg config.Config, manifests []byte) []model.Warning {
+	root, err := repositoryRoot(ctx, opts)
+	var references []sops.Reference
+	if err == nil {
+		references, err = sops.UnresolvedReferences(ctx, root, opts.path, manifests, cfg.Supply)
+	}
+	if err != nil {
+		return []model.Warning{{
+			Code:    model.CodeSOPSUnreadable,
+			Message: fmt.Sprintf("units that read SOPS-encrypted objects could not be determined: %v", err),
+		}}
+	}
+
+	warnings := make([]model.Warning, 0, len(references))
+	for _, reference := range references {
+		warnings = append(warnings, model.Warning{
+			Code: model.CodeSOPSUnreadable, Kind: reference.Kind, Namespace: reference.Namespace, Name: reference.Name,
+			Message: fmt.Sprintf("reads the SOPS-encrypted %s, which is never decrypted, so its values are missing in the rendered result; add a stand-in under supply in %s", reference.Source(), config.FileName),
+		})
+	}
+
+	return warnings
+}
+
+// repositoryRoot returns the trusted repository root. --path may hold files of a
+// pull request, so a root that the runner knows wins over looking it up there.
+func repositoryRoot(ctx context.Context, opts runOptions) (string, error) {
+	if opts.repoRoot != "" {
+		return opts.repoRoot, nil
+	}
+	if workspace := os.Getenv("GITHUB_WORKSPACE"); workspace != "" {
+		return workspace, nil
+	}
+
+	return gitrev.ResolveRoot(ctx, opts.path)
 }
 
 // sopsWarnings reports every SOPS-encrypted object that differs between the base
@@ -223,13 +266,9 @@ func describeSOPSChange(change sops.Change) string {
 // baseline, which is not known here: that is only an error when the repository
 // holds encrypted files at all.
 func changedSOPSObjects(ctx context.Context, opts runOptions) ([]sops.Change, error) {
-	root := opts.repoRoot
-	if root == "" {
-		resolved, err := gitrev.ResolveRoot(ctx, opts.path)
-		if err != nil {
-			return nil, err
-		}
-		root = resolved
+	root, err := repositoryRoot(ctx, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	if opts.base != "" {
@@ -293,16 +332,9 @@ func loadConfig(opts runOptions) (config.Config, error) {
 // missing file means defaults; symlinks are rejected.
 func loadBaseConfig(opts runOptions) (config.Config, error) {
 	ctx := context.Background()
-	root := opts.repoRoot
-	if root == "" {
-		root = os.Getenv("GITHUB_WORKSPACE")
-	}
-	if root == "" {
-		resolved, err := gitrev.ResolveRoot(ctx, opts.path)
-		if err != nil {
-			return config.Config{}, fmt.Errorf("load %s from --config-base-rev: %w", opts.configName, err)
-		}
-		root = resolved
+	root, err := repositoryRoot(ctx, opts)
+	if err != nil {
+		return config.Config{}, fmt.Errorf("load %s from --config-base-rev: %w", opts.configName, err)
 	}
 
 	data, err := gitrev.ReadFile(ctx, root, opts.path, opts.configBaseRev, opts.configName)

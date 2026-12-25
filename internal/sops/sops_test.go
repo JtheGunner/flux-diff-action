@@ -79,6 +79,17 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 
 // changedBetween commits base, replaces the tree with head (uncommitted) and
 // returns the reported changes as "status kind namespace/name".
+// workingRepo returns a repository with untracked files.
+func workingRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	writeFiles(t, dir, files)
+
+	return dir
+}
+
 func changedBetween(t *testing.T, base, head map[string]string) []string {
 	t.Helper()
 
@@ -417,11 +428,7 @@ func TestAnyEncrypted(t *testing.T) {
 		"large manifest that cannot be checked": {map[string]string{"big.yaml": strings.Repeat("x", maxFileBytes+1)}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			runGit(t, dir, "init", "-q", "-b", "main")
-			writeFiles(t, dir, tc.files)
-
-			got, err := AnyEncrypted(context.Background(), dir)
+			got, err := AnyEncrypted(context.Background(), workingRepo(t, tc.files))
 			if err != nil || got != tc.want {
 				t.Errorf("AnyEncrypted = %t, %v, want %t", got, err, tc.want)
 			}

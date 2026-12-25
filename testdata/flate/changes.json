@@ -24,7 +24,9 @@
         "kind": "ConfigMap",
         "metadata": {"name": "demo-app", "namespace": "demo"},
         "data": {"token": "FAKE-DO-NOT-USE-new"}
-      }
+      },
+      "oldChart": "demo-app@1.0.0",
+      "newChart": "demo-app@1.0.0"
     },
     {
       "apiVersion": "v1",

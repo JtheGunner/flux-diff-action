@@ -411,7 +411,7 @@ func TestRun_HangingFlate_FailsWithTimeoutError(t *testing.T) {
 func TestBuild_HangingFlate_FailsWithTimeoutError(t *testing.T) {
 	binary := hangingFlate(t, false)
 
-	_, err := Build(context.Background(), Options{Binary: binary, Path: ".", Timeout: 200 * time.Millisecond})
+	_, _, err := Build(context.Background(), Options{Binary: binary, Path: ".", Timeout: 200 * time.Millisecond})
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("error = %v, want ErrTimeout", err)
 	}

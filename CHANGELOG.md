@@ -19,14 +19,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Secrets that are skipped in its output. Nothing is decrypted and only kind,
   namespace and name (or the file path) are shown. A changed symlink in a
   repository with encrypted files is named as well, because links are not followed.
+- A HelmRelease or Kustomization that reads a SOPS-encrypted Secret or ConfigMap
+  without a stand-in under `supply` is named as "SOPS (partial)". flate 0.8 renders
+  it with empty or placeholder values and prints no warning.
 
 ### Changed
 
 - flate is bumped from v0.7.3 to v0.8.0, which is now also the minimum version.
   v0.8.1 to v0.8.3 are left out on purpose: `flate build` reports existing
   Kustomizations as "not found" there.
-- Encrypted Secrets that a pull request does not touch no longer add a notice to
-  every comment, and `--strict` no longer fails because of them.
+- Encrypted Secrets that a pull request does not touch and that no unit reads
+  without a stand-in no longer add a notice to every comment, and `--strict` no
+  longer fails because of them.
+- The SOPS checks and `--config-base-rev` use the same repository root:
+  `--repo-root`, then `$GITHUB_WORKSPACE`, then the repository that holds `--path`.
 
 ### Fixed
 
