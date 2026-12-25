@@ -42,6 +42,8 @@ var (
 	ErrVersionTooOld = errors.New("flate version is below the supported minimum")
 	// ErrOutputTooLarge means flate printed more than the supported amount.
 	ErrOutputTooLarge = errors.New("flate output exceeds the size limit")
+	// ErrStdoutTooLarge is the ErrOutputTooLarge of stdout alone.
+	ErrStdoutTooLarge = fmt.Errorf("%w (stdout)", ErrOutputTooLarge)
 	// ErrTimeout means a flate process ran longer than Options.Timeout and was
 	// killed.
 	ErrTimeout = errors.New("flate timed out")
@@ -178,17 +180,21 @@ func execute(ctx context.Context, binary string, args []string, timeout time.Dur
 	if ctx.Err() != nil {
 		return nil, nil, 0, fmt.Errorf("flate run aborted: %w", ctx.Err())
 	}
-	if outBuf.exceeded || errBuf.exceeded {
+	if errBuf.exceeded {
 		return nil, nil, 0, ErrOutputTooLarge
+	}
+	if outBuf.exceeded {
+		outBuf.kept.Reset()
+		err = ErrStdoutTooLarge
 	}
 
 	if runErr == nil {
-		return outBuf.Bytes(), errBuf.Bytes(), 0, nil
+		return outBuf.Bytes(), errBuf.Bytes(), 0, err
 	}
 
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {
-		return outBuf.Bytes(), errBuf.Bytes(), exitErr.ExitCode(), nil
+		return outBuf.Bytes(), errBuf.Bytes(), exitErr.ExitCode(), err
 	}
 
 	if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, fs.ErrNotExist) || errors.Is(runErr, fs.ErrPermission) {
@@ -198,20 +204,25 @@ func execute(ctx context.Context, binary string, args []string, timeout time.Dur
 	return nil, nil, 0, fmt.Errorf("start flate %q: %w", binary, runErr)
 }
 
-// limitedBuffer keeps at most limit bytes and records when more arrived.
+// limitedBuffer keeps at most limit bytes and records when more arrived. The
+// buffer is not embedded: io.Copy would use its ReadFrom and skip the limit.
 type limitedBuffer struct {
-	bytes.Buffer
+	kept     bytes.Buffer
 	limit    int
 	exceeded bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > b.limit {
+	if b.exceeded || b.kept.Len()+len(p) > b.limit {
 		b.exceeded = true
 		return len(p), nil
 	}
 
-	return b.Buffer.Write(p)
+	return b.kept.Write(p)
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	return b.kept.Bytes()
 }
 
 // environmentWithoutFlateVariables drops every FLATE_* variable. flate reads

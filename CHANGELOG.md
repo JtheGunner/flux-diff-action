@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `flate diff` no longer hangs when a SOPS-encrypted Secret and a `supply` Secret
   have the same name and the rendered HelmRelease changes.
+- The limit of 256 MiB for the output of flate is enforced. If only the output of
+  the extra `flate build` is larger, the report keeps the diff.
 
 ## [0.2.0] - 2026-11-16
 

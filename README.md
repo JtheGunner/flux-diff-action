@@ -242,7 +242,8 @@ Honest limits:
   or Kustomization (`substituteFrom`) that reads a SOPS-encrypted Secret or
   ConfigMap with empty or placeholder values. flux-diff names each such unit in
   every comment, also when the pull request does not touch it. List a stand-in with
-  dummy values under `supply` to render it and to remove the notice. Not
+  the same kind, name and namespace and with dummy values under `supply` to render
+  it and to remove the notice. Not
   recognised: Secrets that a kustomize generator builds from encrypted files or
   that a name prefix or suffix renames.
 - **SOPS is not diffable.** Only ciphertext is available, so changes inside

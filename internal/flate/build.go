@@ -31,7 +31,8 @@ var (
 // `flate build` accepts.
 //
 // Exit code 1 means some units failed; any other non-zero exit code is an
-// error. Error messages never embed flate's stderr content.
+// error. ErrStdoutTooLarge means that only the manifests are missing. Error
+// messages never embed flate's stderr content.
 func Build(ctx context.Context, opts Options) (units []model.BrokenUnit, manifests []byte, err error) {
 	binary := opts.Binary
 	if binary == "" {
@@ -53,9 +54,10 @@ func Build(ctx context.Context, opts Options) (units []model.BrokenUnit, manifes
 	}
 
 	manifests, stderr, exitCode, err := execute(ctx, binary, args, opts.timeout())
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrStdoutTooLarge) {
 		return nil, nil, err
 	}
+	tooLarge := err
 
 	if exitCode != 0 && exitCode != 1 {
 		return nil, nil, fmt.Errorf("flate build exited with unexpected code %d", exitCode)
@@ -66,7 +68,7 @@ func Build(ctx context.Context, opts Options) (units []model.BrokenUnit, manifes
 		return nil, nil, ErrBuildFailureUnreadable
 	}
 
-	return units, manifests, nil
+	return units, manifests, tooLarge
 }
 
 // parseBuildFailures reads the failed units, and the units each one blocks,

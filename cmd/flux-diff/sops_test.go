@@ -196,3 +196,46 @@ func TestCLI_RepositoryInsidePath_DoesNotHideSOPSChanges(t *testing.T) {
 		t.Errorf("the change in the trusted repository is missing: %v\n%s", err, out)
 	}
 }
+
+func TestCLI_ChangedEncryptedUnitThatReadsASecret_IsStillReported(t *testing.T) {
+	repo := sopsRepo(t)
+	unit := "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: app, namespace: demo}\nspec:\n  valuesFrom: [{kind: Secret, name: db}]\n"
+	writeFile(t, repo, "release.yaml", unit+"sops:\n  mac: ENC[AES256_GCM,data:RkFLRQ==,type:str]\n")
+	t.Setenv("FAKE_FLATE_BUILD_STDOUT", writeFile(t, t.TempDir(), "build.yaml", unit))
+
+	out, err := execute(t, "--flate-binary", fakeFlate(t, "no-changes.json", "", "0"), "--path", repo, "--base", "HEAD", "--format", "text")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, want := range []string{"HelmRelease demo/app: reads the SOPS-encrypted", "HelmRelease demo/app: SOPS-encrypted data added"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestCLI_BuildOutputTooLarge_KeepsTheDiff(t *testing.T) {
+	const notice = "could not be determined"
+	huge := filepath.Join(t.TempDir(), "build.yaml")
+	writeFile(t, filepath.Dir(huge), "build.yaml", "")
+	// A sparse file just above the limit for flate output.
+	if err := os.Truncate(huge, 256<<20+1); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_FLATE_BUILD_STDOUT", huge)
+	t.Setenv("FAKE_FLATE_BUILD_STDERR", fixtureAbs(t, "build-stderr-broken.txt"))
+	t.Setenv("FAKE_FLATE_BUILD_EXIT", "1")
+
+	for name, tc := range map[string]struct {
+		repo string
+		want bool
+	}{"with SOPS": {sopsRepo(t), true}, "without SOPS": {emptyRepo(t), false}} {
+		out, err := execute(t, "--flate-binary", fakeFlate(t, "changes.json", "", "0"), "--path", tc.repo, "--base", "HEAD", "--format", "text")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(out, "ConfigMap demo/demo-app") || !strings.Contains(out, "broken-app") || strings.Contains(out, notice) != tc.want {
+			t.Errorf("%s: want the diff, the broken unit and notice = %t:\n%s", name, tc.want, out)
+		}
+	}
+}

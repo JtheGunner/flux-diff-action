@@ -3,6 +3,7 @@ package flate
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -445,5 +446,17 @@ func TestRun_CancelledContext_IsNotReportedAsTimeout(t *testing.T) {
 func TestRun_DefaultTimeoutApplies(t *testing.T) {
 	if DefaultTimeout != 10*time.Minute {
 		t.Errorf("DefaultTimeout = %s, want 10m", DefaultTimeout)
+	}
+}
+
+func TestLimitedBuffer_CopyRespectsTheLimit(t *testing.T) {
+	buffer := limitedBuffer{limit: 4}
+	// Without WriteTo on the source, io.Copy looks for ReadFrom on the target.
+	source := struct{ io.Reader }{strings.NewReader("too long")}
+	if _, err := io.Copy(&buffer, source); err != nil {
+		t.Fatal(err)
+	}
+	if !buffer.exceeded || len(buffer.Bytes()) > 4 {
+		t.Errorf("exceeded = %t with %d bytes, want the limit to hold", buffer.exceeded, len(buffer.Bytes()))
 	}
 }

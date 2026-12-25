@@ -126,6 +126,7 @@ func runDiff(ctx context.Context, opts runOptions, out io.Writer) error {
 	raw, err := flate.Run(ctx, flate.Options{
 		Binary: opts.flateBinary, Path: opts.path, Base: opts.base, Args: cfg.FlateArgs(), Timeout: opts.flateTimeout,
 	})
+	fromFlate := raw.Warnings
 	if errors.Is(err, flate.ErrTimeout) {
 		raw = timeoutResult("diff", opts.flateTimeout)
 	} else if err != nil {
@@ -135,14 +136,14 @@ func runDiff(ctx context.Context, opts runOptions, out io.Writer) error {
 		raw.BrokenInBothSides, manifests, err = buildHead(ctx, opts, cfg, raw)
 		if errors.Is(err, flate.ErrTimeout) {
 			raw.Failures = append(raw.Failures, timeoutFailure("build", opts.flateTimeout))
-		} else if err != nil {
+		} else if err != nil && !errors.Is(err, flate.ErrStdoutTooLarge) {
 			return err
 		} else {
-			raw.Warnings = append(raw.Warnings, unresolvedWarnings(ctx, opts, cfg, manifests)...)
+			raw.Warnings = append(raw.Warnings, unresolvedWarnings(ctx, opts, cfg, manifests, err)...)
 		}
 	}
 
-	raw.Warnings = append(raw.Warnings, sopsWarnings(ctx, opts, raw.Warnings)...)
+	raw.Warnings = append(raw.Warnings, sopsWarnings(ctx, opts, fromFlate)...)
 
 	// Mask before anything is formatted, written or put into an error.
 	masked := masker.MaskResult(raw)
@@ -167,20 +168,26 @@ func buildHead(ctx context.Context, opts runOptions, cfg config.Config, diff mod
 		Binary: opts.flateBinary, Path: opts.path, Args: cfg.BuildArgs(), Timeout: opts.flateTimeout,
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("run flate build: %w", err)
+		err = fmt.Errorf("run flate build: %w", err)
 	}
 
-	return flate.BrokenInBothSides(diff.Failures, built), manifests, nil
+	return flate.BrokenInBothSides(diff.Failures, built), manifests, err
 }
 
 // unresolvedWarnings reports every unit that reads an encrypted object without a
 // stand-in in supply. flate renders such a unit with empty or placeholder values
-// and says nothing, so its diff would look complete.
-func unresolvedWarnings(ctx context.Context, opts runOptions, cfg config.Config, manifests []byte) []model.Warning {
+// and says nothing, so its diff would look complete. buildErr says why manifests
+// are missing; that only matters in a repository with encrypted files.
+func unresolvedWarnings(ctx context.Context, opts runOptions, cfg config.Config, manifests []byte, buildErr error) []model.Warning {
 	root, err := repositoryRoot(ctx, opts)
 	var references []sops.Reference
-	if err == nil {
+	if err == nil && buildErr == nil {
 		references, err = sops.UnresolvedReferences(ctx, root, opts.path, manifests, cfg.Supply)
+	} else if err == nil {
+		var encrypted bool
+		if encrypted, err = sops.AnyEncrypted(ctx, root); err == nil && encrypted {
+			err = buildErr
+		}
 	}
 	if err != nil {
 		return []model.Warning{{

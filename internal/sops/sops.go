@@ -305,11 +305,15 @@ func (o objects) add(name string, content []byte) {
 	}
 }
 
-// mayBeEncrypted is a cheap test that spares most files the parsing. Escapes
-// (\), tags such as !!binary and UTF-16 (NUL bytes) can hide the markers from a
-// text search, so a file with any of them has to be parsed.
+// mayBeEncrypted is a cheap test that spares most files the parsing.
 func mayBeEncrypted(content []byte) bool {
-	return looksEncrypted(content) || bytes.ContainsAny(content, "\\!\x00")
+	return looksEncrypted(content) || hidesText(content)
+}
+
+// hidesText reports whether a text search in a YAML file can miss something
+// because of escapes (\), tags such as !!binary or UTF-16 (NUL bytes).
+func hidesText(content []byte) bool {
+	return bytes.ContainsAny(content, "\\!\x00")
 }
 
 // looksEncrypted is a test that every SOPS file passes once it is decoded. Text

@@ -77,8 +77,6 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// changedBetween commits base, replaces the tree with head (uncommitted) and
-// returns the reported changes as "status kind namespace/name".
 // workingRepo returns a repository with untracked files.
 func workingRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -90,6 +88,8 @@ func workingRepo(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+// changedBetween commits base, replaces the tree with head (uncommitted) and
+// returns the reported changes as "status kind namespace/name".
 func changedBetween(t *testing.T, base, head map[string]string) []string {
 	t.Helper()
 
