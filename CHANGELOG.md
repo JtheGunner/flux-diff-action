@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - `flate-timeout` input and `--flate-timeout` flag (default 10 minutes) limit the
@@ -14,10 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the run as failed with the reason, instead of the job hanging until its own
   time limit with no comment.
 - Every SOPS-encrypted object that differs between base and head is named as
-  "SOPS (partial)", also when it is new, moved, removed or in an untracked file. flux-diff
-  compares the ciphertext itself, because flate 0.8 no longer mentions encrypted
-  Secrets that are skipped in its output. Nothing is decrypted and only kind,
-  namespace and name (or the file path) are shown. A changed symlink in a
+  "SOPS (partial)", also when it is new, moved, removed or in an untracked file.
+  flux-diff compares the ciphertext itself, because flate 0.8 no longer mentions
+  encrypted Secrets that are skipped in its output. Nothing is decrypted and only
+  kind, namespace and name (or the file path) are shown. A changed symlink in a
   repository with encrypted files is named as well, because links are not followed.
 - A HelmRelease or Kustomization that reads a SOPS-encrypted Secret or ConfigMap
   without a stand-in under `supply` is named as "SOPS (partial)". flate 0.8 renders
@@ -27,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - flate is bumped from v0.7.3 to v0.8.0, which is now also the minimum version.
   v0.8.1 to v0.8.3 are left out on purpose: `flate build` reports existing
-  Kustomizations as "not found" there.
+  Kustomizations as "not found" there. With this version of the action, `version`
+  must be v0.3.0 or later: older flux-diff releases reject flate v0.8.0.
 - Encrypted Secrets that a pull request does not touch and that no unit reads
   without a stand-in no longer add a notice to every comment, and `--strict` no
   longer fails because of them.
@@ -102,6 +105,7 @@ First release.
 - The Action rejects `pull_request_target`, requires an explicit release tag,
   and exposes `GITHUB_TOKEN` only to the comment step.
 
-[Unreleased]: https://github.com/JtheGunner/flux-diff-action/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/JtheGunner/flux-diff-action/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/JtheGunner/flux-diff-action/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/JtheGunner/flux-diff-action/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/JtheGunner/flux-diff-action/releases/tag/v0.1.0
