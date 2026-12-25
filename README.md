@@ -245,10 +245,15 @@ Honest limits:
   such object). Symlinks are not followed: a changed link is named too when the
   repository holds encrypted files. Encrypted objects that did not change are not mentioned. Without
   `--base` this check cannot run; the report says so if the repository holds
-  encrypted files. Two changes stay invisible: adding or removing the reference to
-  an unchanged Secret file (for example in the `resources` of a
-  `kustomization.yaml`), because Secrets are never rendered, and changes inside Git
-  submodules.
+  encrypted files.
+  - Files are recognised by their decoded content, so escapes or UTF-16 do not
+    hide them. A file that cannot be parsed is named only if it ends in `.yaml`,
+    `.yml` or `.json`, or is an encrypted dotenv or ini file.
+  - Files above 32 MiB are not read. A changed one is named as unreadable if it is
+    a manifest or if the repository holds encrypted files.
+  - Two changes stay invisible: adding or removing the reference to an unchanged
+    Secret file (for example in the `resources` of a `kustomization.yaml`),
+    because Secrets are never rendered, and changes inside Git submodules.
 - **Free-form messages** (warnings, failure reasons, stderr lines) contain
   nothing beyond what flate prints, which names keys and objects but not
   values. They are only as safe as flate's text. A `kind: List` that wraps

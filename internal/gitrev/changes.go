@@ -10,6 +10,9 @@ import (
 // maxListingBytes bounds a list of changed or existing files.
 const maxListingBytes = 32 << 20
 
+// ErrTooLarge means that something is larger than the caller allows.
+var ErrTooLarge = errors.New("exceeds the limit")
+
 // ChangedFile is a file that may differ between a revision and the working
 // tree.
 type ChangedFile struct {
@@ -72,7 +75,7 @@ func WorkingFiles(ctx context.Context, root string) ([]string, error) {
 }
 
 // ReadObject returns the content of a blob from ChangedFiles, up to limit
-// bytes; a larger blob is an error.
+// bytes; a larger blob is an ErrTooLarge.
 func ReadObject(ctx context.Context, root, object string, limit int64) ([]byte, error) {
 	if err := validateRev(object); err != nil {
 		return nil, err

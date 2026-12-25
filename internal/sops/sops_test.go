@@ -2,6 +2,7 @@ package sops
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,26 @@ func fullyEncrypted(payload string) string {
 
 	return "apiVersion: " + value + "kind: " + value + "metadata:\n  name: " + value + "  namespace: " + value +
 		"sops:\n  mac: " + value + "  version: 3.10.2\n"
+}
+
+// escaped is a Secret whose "sops" key and "ENC[" prefix never appear literally.
+func escaped(name, payload string) string {
+	value := `"\u0045NC[AES256_GCM,data:` + payload + `,type:str]"` + "\n"
+
+	return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: " + name + "\n  namespace: demo\n" +
+		"stringData:\n  password: " + value + `"sop\x73":` + "\n  mac: " + value
+}
+
+// utf16LE encodes ASCII text as UTF-16 with a byte order mark.
+func utf16LE(text string) string {
+	var b strings.Builder
+	b.WriteString("\xff\xfe")
+	for i := range len(text) {
+		b.WriteByte(text[i])
+		b.WriteByte(0)
+	}
+
+	return b.String()
 }
 
 const plain = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: demo\nstringData:\n  password: FAKE-DO-NOT-USE\n"
@@ -182,6 +203,90 @@ func TestChanges(t *testing.T) {
 			map[string]string{"big.bin": strings.Repeat("x", maxFileBytes+1), "b.yaml": secret("other", "Mg==")},
 			[]string{"unreadable File /big.bin", "changed Secret demo/other"},
 		},
+		"SOPS key and prefix written with escapes": {
+			map[string]string{"a.yaml": escaped("db", "MQ==")},
+			map[string]string{"a.yaml": escaped("db", "Mg=="), "b.yaml": escaped("new", "MQ==")},
+			[]string{"changed Secret demo/db", "added Secret demo/new"},
+		},
+		"SOPS key split by an escaped line break": {
+			nil,
+			map[string]string{"a.yaml": strings.Replace(secret("db", "MQ=="), "\nsops:", "\n? \"so\\\n  ps\"\n:", 1)},
+			[]string{"added Secret demo/db"},
+		},
+		"SOPS key as binary": {
+			nil,
+			map[string]string{"a.yaml": strings.Replace(secret("db", "MQ=="), "\nsops:", "\n!!binary c29wcw==:", 1)},
+			[]string{"added Secret demo/db"},
+		},
+		"UTF-16": {
+			map[string]string{"a.yaml": utf16LE(secret("db", "MQ=="))},
+			map[string]string{"a.yaml": utf16LE(secret("db", "Mg=="))},
+			[]string{"changed Secret demo/db"},
+		},
+		"escapes in a file that is not valid YAML": {
+			nil,
+			map[string]string{"a.yaml": "a: [\n" + escaped("db", "MQ==")},
+			[]string{"added File /a.yaml"},
+		},
+		"other file extensions": {
+			nil,
+			map[string]string{
+				"db.sops":         "kind: List\nitems:\n  - sops:\n      mac: " + macPrefix + "MQ==]\n",
+				"secret.yaml.enc": secret("db", "MQ=="),
+				"seed.sh":         "cat <<YAML\n" + secret("db", "MQ==") + "YAML\n",
+			},
+			[]string{"added File /db.sops", "added Secret demo/db"},
+		},
+		"escapes without SOPS": {
+			nil,
+			map[string]string{"a.yaml": plain + "note: \"\\u0045NC[ is a prefix\"\n", "b.json": `{"kind": "ConfigMap", "data": {"a": "\\d+!"}}`},
+			nil,
+		},
+		"large binary without encrypted files": {
+			nil,
+			map[string]string{"big.bin": strings.Repeat("x", maxFileBytes+1)},
+			nil,
+		},
+		"large manifest without encrypted files": {
+			nil,
+			map[string]string{"big.yaml": strings.Repeat("x", maxFileBytes+1)},
+			[]string{"unreadable File /big.yaml"},
+		},
+		"encrypted file that became too large": {
+			map[string]string{"app.env": "sops_mac=" + macPrefix + "MQ==]\n"},
+			map[string]string{"app.env": strings.Repeat("x", maxFileBytes+1)},
+			[]string{"unreadable File /app.env"},
+		},
+		"changed and rewritten with escapes": {
+			map[string]string{"a.yaml": secret("db", "MQ==")},
+			map[string]string{"a.yaml": escaped("db", "Mg==")},
+			[]string{"changed Secret demo/db"},
+		},
+		"checksum as a binary scalar": {
+			nil,
+			map[string]string{"a.yaml": "kind: Secret\nmetadata: {name: db, namespace: demo}\nsops:\n  mac: !!binary " +
+				base64.StdEncoding.EncodeToString([]byte(macPrefix+"MQ==]")) + "\n"},
+			[]string{"added Secret demo/db"},
+		},
+		"escaped JSON that is not valid YAML": {
+			nil,
+			map[string]string{"a.json": `{"x": "\ud83d\ude00", "\u0073ops": {"mac": "\u0045NC[MQ==]"}}`},
+			[]string{"added File /a.json"},
+		},
+		"name encrypted and escaped": {
+			nil,
+			map[string]string{"a.yaml": "kind: Secret\nmetadata:\n  name: \"\\x45NC[MQ==]\"\nsops:\n  mac: " + macPrefix + "MQ==]\n"},
+			[]string{"added File /a.yaml"},
+		},
+		"escapes and templates without SOPS": {
+			nil,
+			map[string]string{
+				"a.yaml":           "kind: ConfigMap\nmetadata: {name: a}\ndata: {x: \"a\\tb\", y: !!binary AAEC}\n",
+				"templates/b.yaml": "{{- if .x }}\na: \"\\n\"\n{{ end }}\n",
+				"image.png":        "\x89PNG\r\n\x1a\n\x00\x00",
+			},
+			nil,
+		},
 		"plain Secret and documentation": {
 			nil,
 			map[string]string{
@@ -306,6 +411,7 @@ func TestAnyEncrypted(t *testing.T) {
 		want  bool
 	}{
 		"encrypted":                             {map[string]string{"x/a.yaml": secret("db", "MQ==")}, true},
+		"encrypted, written with escapes":       {map[string]string{"a.yaml": escaped("db", "MQ==")}, true},
 		"plain":                                 {map[string]string{"a.yaml": plain}, false},
 		"large binary without encrypted files":  {map[string]string{"big.bin": strings.Repeat("x", maxFileBytes+1)}, false},
 		"large manifest that cannot be checked": {map[string]string{"big.yaml": strings.Repeat("x", maxFileBytes+1)}, true},

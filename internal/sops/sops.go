@@ -9,6 +9,7 @@ package sops
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,9 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -28,7 +31,7 @@ import (
 )
 
 // maxFileBytes bounds how much of one changed file is read. A larger file is
-// reported as unreadable, never silently skipped.
+// reported as unreadable when it can matter, see Changes.
 const maxFileBytes = 32 << 20
 
 // kindFile is the kind of an encrypted file that holds no named object, for
@@ -90,19 +93,26 @@ func Changes(ctx context.Context, root, rev string) ([]Change, error) {
 	defer func() { _ = tree.Close() }()
 
 	base, head := objects{}, objects{}
-	var links, unreadable []Change
+	// Links, which are not followed, and large files, which are probably just
+	// binaries, matter only in a repository with encrypted files.
+	var links, large, unreadable []Change
 	for _, file := range files {
 		// One file that cannot be read must not hide the changes in the others.
-		old, err := readBaseFile(ctx, root, file)
+		old, oldErr := readBaseFile(ctx, root, file)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		var now entry
-		if err == nil {
-			now, err = readWorkingFile(tree, file.Path)
-		}
-		if err != nil {
-			unreadable = append(unreadable, Change{Status: StatusUnreadable, Kind: kindFile, Name: file.Path})
+		now, nowErr := readWorkingFile(tree, file.Path)
+		if oldErr != nil || nowErr != nil {
+			change := Change{Status: StatusUnreadable, Kind: kindFile, Name: file.Path}
+			readable := objects{}
+			readable.add(file.Path, old.content)
+			readable.add(file.Path, now.content)
+			if isManifest(file.Path) || len(readable) > 0 || !onlyTooLarge(oldErr, nowErr) {
+				unreadable = append(unreadable, change)
+			} else {
+				large = append(large, change)
+			}
 			continue
 		}
 
@@ -114,19 +124,28 @@ func Changes(ctx context.Context, root, rev string) ([]Change, error) {
 	}
 
 	changes := append(unreadable, compare(base, head)...)
-	if len(links) > 0 {
-		// Links are not followed, so what a changed link does to encrypted files
-		// is unknown. Without any encrypted file there is nothing to report.
+	if len(links)+len(large) > 0 {
 		encrypted, err := AnyEncrypted(ctx, root)
 		if err != nil {
 			return nil, err
 		}
 		if encrypted {
-			changes = append(changes, links...)
+			changes = slices.Concat(large, changes, links)
 		}
 	}
 
 	return changes, nil
+}
+
+// onlyTooLarge reports whether nothing but the size kept a file from being read.
+func onlyTooLarge(errs ...error) bool {
+	for _, err := range errs {
+		if err != nil && !errors.Is(err, gitrev.ErrTooLarge) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // entry is the content of a regular file or the target of a symlink. Both are
@@ -239,7 +258,7 @@ func readWorkingFile(tree *os.Root, name string) (entry, error) {
 		return entry{}, fmt.Errorf("cannot read %s", name)
 	}
 	if len(content) > maxFileBytes {
-		return entry{}, fmt.Errorf("%s exceeds %d bytes", name, maxFileBytes)
+		return entry{}, fmt.Errorf("%s: %w of %d bytes", name, gitrev.ErrTooLarge, maxFileBytes)
 	}
 
 	return entry{content: content}, nil
@@ -247,7 +266,7 @@ func readWorkingFile(tree *os.Root, name string) (entry, error) {
 
 // add records the encrypted objects of one file.
 func (o objects) add(name string, content []byte) {
-	if !looksEncrypted(content) {
+	if !mayBeEncrypted(content) {
 		return
 	}
 
@@ -260,35 +279,88 @@ func (o objects) add(name string, content []byte) {
 			break
 		}
 		if err != nil {
-			// The rest of the file cannot be read as objects.
-			unknown = true
+			// The rest of the file cannot be read as objects, so only its text is
+			// left to look at. Other files, such as scripts, may just mention SOPS.
+			unknown = unknown || (isManifest(name) && looksEncrypted(plainText(content)))
 			break
 		}
 
-		raw, err := yaml.Marshal(&node)
-		if err != nil {
-			raw = content
-		}
 		switch {
 		case isEncrypted(&node):
+			raw, err := yaml.Marshal(&node)
+			if err != nil {
+				raw = content
+			}
 			o.put(identify(&node, name), name, string(raw))
 			recognised++
-		case looksEncrypted(raw):
+		case (isManifest(name) || isCollection(&node)) && looksEncrypted(scalars(&node)):
 			unknown = true
 		}
 	}
 
 	// Whatever looks encrypted but was not recognised is reported as a whole
 	// file instead of being dropped.
-	if (unknown && isManifest(name)) || (recognised == 0 && flatMACPattern.Match(content)) {
+	if unknown || (recognised == 0 && flatMACPattern.Match(content)) {
 		o.put(ref{kind: kindFile, name: name}, name, string(content))
 	}
 }
 
-// looksEncrypted is a cheap test that every SOPS file passes. Text about SOPS
-// can pass it too.
+// mayBeEncrypted is a cheap test that spares most files the parsing. Escapes
+// (\), tags such as !!binary and UTF-16 (NUL bytes) can hide the markers from a
+// text search, so a file with any of them has to be parsed.
+func mayBeEncrypted(content []byte) bool {
+	return looksEncrypted(content) || bytes.ContainsAny(content, "\\!\x00")
+}
+
+// looksEncrypted is a test that every SOPS file passes once it is decoded. Text
+// about SOPS can pass it too.
 func looksEncrypted(content []byte) bool {
 	return bytes.Contains(content, []byte(ciphertextPrefix)) && bytes.Contains(content, []byte("sops"))
+}
+
+// escapePattern matches the YAML and JSON escapes that can stand for a letter
+// or a bracket, and the escaped line break that joins two lines.
+var escapePattern = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|\r?\n[ \t]*)`)
+
+// plainText approximates the decoded text of a file that cannot be parsed.
+func plainText(content []byte) []byte {
+	return escapePattern.ReplaceAllFunc(bytes.ReplaceAll(content, []byte{0}, nil), func(escape []byte) []byte {
+		code, err := strconv.ParseUint(string(escape[2:]), 16, 32)
+		if err != nil {
+			return nil
+		}
+
+		return utf8.AppendRune(nil, rune(code))
+	})
+}
+
+// scalars joins the decoded keys and values of a document. Aliases are not
+// followed: their target is part of the same document.
+func scalars(node *yaml.Node) []byte {
+	var text []byte
+	if node.Kind == yaml.ScalarNode {
+		text = append([]byte(value(node)), '\n')
+	}
+	for _, child := range node.Content {
+		text = append(text, scalars(child)...)
+	}
+
+	return text
+}
+
+// value is the text of a scalar, decoded when it is tagged as binary.
+func value(node *yaml.Node) string {
+	if node.ShortTag() == "!!binary" {
+		if decoded, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(node.Value), "")); err == nil {
+			return string(decoded)
+		}
+	}
+
+	return node.Value
+}
+
+func isCollection(document *yaml.Node) bool {
+	return len(document.Content) > 0 && document.Content[0].Kind != yaml.ScalarNode
 }
 
 func (o objects) put(key ref, path, content string) {
@@ -309,7 +381,7 @@ func isManifest(name string) bool {
 func isEncrypted(root *yaml.Node) bool {
 	mac := child(child(root, "sops"), "mac")
 
-	return mac != nil && mac.Kind == yaml.ScalarNode && strings.HasPrefix(mac.Value, ciphertextPrefix)
+	return mac != nil && mac.Kind == yaml.ScalarNode && strings.HasPrefix(value(mac), ciphertextPrefix)
 }
 
 // identify names the object in a document, or the file when it has no readable
@@ -340,7 +412,7 @@ func child(node *yaml.Node, key string) *yaml.Node {
 		return nil
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == key {
+		if value(node.Content[i]) == key {
 			return resolveAlias(node.Content[i+1])
 		}
 	}
@@ -361,7 +433,7 @@ func scalar(node *yaml.Node) string {
 		return ""
 	}
 
-	return node.Value
+	return value(node)
 }
 
 func compare(base, head objects) []Change {
