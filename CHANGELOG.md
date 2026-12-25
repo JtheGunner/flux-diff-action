@@ -14,10 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the run as failed with the reason, instead of the job hanging until its own
   time limit with no comment.
 - Every SOPS-encrypted object that differs between base and head is named as
-  "SOPS (partial)", also when it is new, removed or in an untracked file. flux-diff
+  "SOPS (partial)", also when it is new, moved, removed or in an untracked file. flux-diff
   compares the ciphertext itself, because flate 0.8 no longer mentions encrypted
   Secrets that are skipped in its output. Nothing is decrypted and only kind,
-  namespace and name (or the file path) are shown.
+  namespace and name (or the file path) are shown. A changed symlink in a
+  repository with encrypted files is named as well, because links are not followed.
 
 ### Changed
 

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -61,6 +63,30 @@ func TestCLI_ChangedSOPSSecret_IsReportedAsPartial(t *testing.T) {
 	_, err := execute(t, "--flate-binary", binary, "--path", repo, "--base", "HEAD", "--strict")
 	if err == nil || !strings.Contains(err.Error(), "result is partial") {
 		t.Errorf("--strict error = %v, want a partial result", err)
+	}
+}
+
+func TestCLI_MovedSecretAndChangedSymlink_SayWhatHappened(t *testing.T) {
+	repo := sopsRepo(t)
+	if err := os.Rename(filepath.Join(repo, "secret.yaml"), filepath.Join(repo, "moved.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("moved.yaml", filepath.Join(repo, "link.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	binary := fakeFlate(t, "no-changes.json", "", "0")
+
+	out, err := execute(t, "--flate-binary", binary, "--path", repo, "--base", "HEAD")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, want := range []string{
+		"Secret demo/db: SOPS-encrypted data moved to another file",
+		"Symlink link.yaml: symlink added; it is not followed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
 	}
 }
 

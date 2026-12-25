@@ -35,6 +35,14 @@ const maxFileBytes = 32 << 20
 // example a dotenv file for a secretGenerator. Its name is the file path.
 const kindFile = "File"
 
+// KindSymlink is the kind of a changed symlink in a repository with encrypted
+// files. Its name is the path of the link.
+const KindSymlink = "Symlink"
+
+// StatusMoved marks an encrypted object whose content is the same but whose
+// file path differs. It can matter: the file may now belong to another cluster.
+const StatusMoved model.Status = "moved"
+
 const ciphertextPrefix = "ENC["
 
 // flatMACPattern matches the SOPS checksum in dotenv ("sops_mac=ENC[") and ini
@@ -53,9 +61,14 @@ type ref struct {
 	kind, namespace, name string
 }
 
-// objects maps each encrypted object to its raw encrypted documents. One ref
-// can have several, for example the same Secret in two cluster overlays.
-type objects map[ref][]string
+// document is one encrypted document and the file that holds it.
+type document struct {
+	path, content string
+}
+
+// objects maps each encrypted object to its documents. One ref can have
+// several, for example the same Secret in two cluster overlays.
+type objects map[ref][]document
 
 // Changes lists the encrypted objects that differ between rev and the working
 // tree of the repository at root, in a stable order. It covers the whole
@@ -74,23 +87,60 @@ func Changes(ctx context.Context, root, rev string) ([]Change, error) {
 	defer func() { _ = tree.Close() }()
 
 	base, head := objects{}, objects{}
+	var links []Change
 	for _, file := range files {
+		var before []byte
 		if file.BaseObject != "" {
-			content, err := gitrev.ReadObject(ctx, root, file.BaseObject, maxFileBytes)
+			before, err = gitrev.ReadObject(ctx, root, file.BaseObject, maxFileBytes)
 			if err != nil {
 				return nil, fmt.Errorf("read %s from the base revision: %w", file.Path, err)
 			}
-			base.add(file.Path, content)
+		}
+		oldTarget := ""
+		if file.BaseIsSymlink {
+			oldTarget = string(before)
+		} else {
+			base.add(file.Path, before)
 		}
 
-		content, err := readWorkingFile(tree, file.Path)
+		now, newTarget, err := readWorkingFile(tree, file.Path)
 		if err != nil {
 			return nil, err
 		}
-		head.add(file.Path, content)
+		head.add(file.Path, now)
+
+		if status := linkStatus(oldTarget, newTarget); status != "" {
+			links = append(links, Change{Status: status, Kind: KindSymlink, Name: file.Path})
+		}
 	}
 
-	return compare(base, head), nil
+	changes := compare(base, head)
+	if len(links) > 0 {
+		// Links are not followed, so what a changed link does to encrypted files
+		// is unknown. Without any encrypted file there is nothing to report.
+		encrypted, err := AnyEncrypted(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		if encrypted {
+			changes = append(changes, links...)
+		}
+	}
+
+	return changes, nil
+}
+
+func linkStatus(before, now string) model.Status {
+	switch {
+	case before == now:
+		return ""
+	case before == "":
+		return model.StatusAdded
+	case now == "":
+		return model.StatusRemoved
+	default:
+		return model.StatusChanged
+	}
 }
 
 // AnyEncrypted reports whether the working tree at root holds an encrypted
@@ -108,7 +158,7 @@ func AnyEncrypted(ctx context.Context, root string) (bool, error) {
 	defer func() { _ = tree.Close() }()
 
 	for _, name := range files {
-		content, err := readWorkingFile(tree, name)
+		content, _, err := readWorkingFile(tree, name)
 		if err != nil {
 			return false, err
 		}
@@ -122,34 +172,46 @@ func AnyEncrypted(ctx context.Context, root string) (bool, error) {
 	return false, nil
 }
 
-// readWorkingFile returns nil for a file that does not exist or is not a
-// regular file. Symlinks are followed only inside the repository.
-func readWorkingFile(tree *os.Root, name string) ([]byte, error) {
+// readWorkingFile returns the content of a regular file, or the target of a
+// symlink, which is never followed. Both are empty when the path does not exist
+// or is something else.
+func readWorkingFile(tree *os.Root, name string) (content []byte, linkTarget string, err error) {
 	local := filepath.FromSlash(name)
 
-	info, err := tree.Stat(local)
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
-		return nil, nil
+	info, err := tree.Lstat(local)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("cannot read %s", name)
+		return nil, "", fmt.Errorf("cannot read %s", name)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		target, err := tree.Readlink(local)
+		if err != nil {
+			return nil, "", fmt.Errorf("cannot read %s", name)
+		}
+
+		return nil, target, nil
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", nil
 	}
 
 	file, err := tree.Open(local)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read %s", name)
+		return nil, "", fmt.Errorf("cannot read %s", name)
 	}
 	defer func() { _ = file.Close() }()
 
-	content, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	content, err = io.ReadAll(io.LimitReader(file, maxFileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("cannot read %s", name)
+		return nil, "", fmt.Errorf("cannot read %s", name)
 	}
 	if len(content) > maxFileBytes {
-		return nil, fmt.Errorf("%s exceeds %d bytes", name, maxFileBytes)
+		return nil, "", fmt.Errorf("%s exceeds %d bytes", name, maxFileBytes)
 	}
 
-	return content, nil
+	return content, "", nil
 }
 
 // add records the encrypted objects of one file.
@@ -158,42 +220,41 @@ func (o objects) add(name string, content []byte) {
 		return
 	}
 
-	found := 0
+	found, unreadable := 0, false
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
 	for {
-		var document yaml.Node
-		err := decoder.Decode(&document)
+		var node yaml.Node
+		err := decoder.Decode(&node)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			// The rest of the file cannot be read as objects, so the file as a
-			// whole stands in for them.
-			if isManifest(name) && bytes.Contains(content, []byte("sops")) {
-				o.put(ref{kind: kindFile, name: name}, string(content))
-				found++
-			}
+			// The rest of the file cannot be read as objects.
+			unreadable = true
 			break
 		}
-		if !isEncrypted(&document) {
+		if !isEncrypted(&node) {
 			continue
 		}
 
-		raw, err := yaml.Marshal(&document)
+		raw, err := yaml.Marshal(&node)
 		if err != nil {
 			raw = content
 		}
-		o.put(identify(&document, name), string(raw))
+		o.put(identify(&node, name), name, string(raw))
 		found++
 	}
 
-	if found == 0 && flatMACPattern.Match(content) {
-		o.put(ref{kind: kindFile, name: name}, string(content))
+	// Whatever looks encrypted but was not recognised is reported as a whole
+	// file instead of being dropped.
+	unknown := isManifest(name) && bytes.Contains(content, []byte("sops")) && (unreadable || found == 0)
+	if unknown || (found == 0 && flatMACPattern.Match(content)) {
+		o.put(ref{kind: kindFile, name: name}, name, string(content))
 	}
 }
 
-func (o objects) put(key ref, content string) {
-	o[key] = append(o[key], content)
+func (o objects) put(key ref, path, content string) {
+	o[key] = append(o[key], document{path: path, content: content})
 }
 
 func isManifest(name string) bool {
@@ -207,16 +268,16 @@ func isManifest(name string) bool {
 
 // isEncrypted reports whether a document carries SOPS metadata: a top-level
 // "sops" mapping with an encrypted checksum.
-func isEncrypted(document *yaml.Node) bool {
-	mac := child(child(document, "sops"), "mac")
+func isEncrypted(root *yaml.Node) bool {
+	mac := child(child(root, "sops"), "mac")
 
 	return mac != nil && mac.Kind == yaml.ScalarNode && strings.HasPrefix(mac.Value, ciphertextPrefix)
 }
 
 // identify names the object in a document, or the file when it holds none.
-func identify(document *yaml.Node, file string) ref {
-	metadata := child(document, "metadata")
-	kind, name := scalar(child(document, "kind")), scalar(child(metadata, "name"))
+func identify(root *yaml.Node, file string) ref {
+	metadata := child(root, "metadata")
+	kind, name := scalar(child(root, "kind")), scalar(child(metadata, "name"))
 	if kind == "" || name == "" {
 		return ref{kind: kindFile, name: file}
 	}
@@ -228,16 +289,25 @@ func child(node *yaml.Node, key string) *yaml.Node {
 	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) > 0 {
 		node = node.Content[0]
 	}
+	node = resolveAlias(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		if node.Content[i].Value == key {
-			return node.Content[i+1]
+			return resolveAlias(node.Content[i+1])
 		}
 	}
 
 	return nil
+}
+
+func resolveAlias(node *yaml.Node) *yaml.Node {
+	if node != nil && node.Kind == yaml.AliasNode {
+		return node.Alias
+	}
+
+	return node
 }
 
 func scalar(node *yaml.Node) string {
@@ -259,8 +329,10 @@ func compare(base, head objects) []Change {
 		switch {
 		case !existed:
 			add(key, model.StatusAdded)
-		case !sameContents(before, now):
-			add(key, model.StatusChanged)
+		default:
+			if status := documentStatus(before, now); status != "" {
+				add(key, status)
+			}
 		}
 	}
 	for key := range base {
@@ -284,10 +356,33 @@ func compare(base, head objects) []Change {
 	return changes
 }
 
-func sameContents(a, b []string) bool {
-	left, right := slices.Clone(a), slices.Clone(b)
-	slices.Sort(left)
-	slices.Sort(right)
+// documentStatus compares the documents of one object file by file, so that
+// two overlays swapping their contents count as a change.
+func documentStatus(before, now []document) model.Status {
+	path := func(d document) string { return d.path }
+	content := func(d document) string { return d.content }
+	both := func(d document) string { return d.path + "\x00" + d.content }
 
-	return slices.Equal(left, right)
+	switch {
+	case sameSet(before, now, both):
+		return ""
+	case sameSet(before, now, content) && !sameSet(before, now, path):
+		return StatusMoved
+	default:
+		return model.StatusChanged
+	}
+}
+
+func sameSet(a, b []document, key func(document) string) bool {
+	keys := func(documents []document) []string {
+		result := make([]string, len(documents))
+		for i, d := range documents {
+			result[i] = key(d)
+		}
+		slices.Sort(result)
+
+		return result
+	}
+
+	return slices.Equal(keys(a), keys(b))
 }

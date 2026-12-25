@@ -199,11 +199,22 @@ func sopsWarnings(ctx context.Context, opts runOptions, reported []model.Warning
 		}
 		warnings = append(warnings, model.Warning{
 			Code: model.CodeSOPSUnreadable, Kind: change.Kind, Namespace: change.Namespace, Name: change.Name,
-			Message: fmt.Sprintf("SOPS-encrypted data %s; it is never decrypted, so the difference is not shown", change.Status),
+			Message: describeSOPSChange(change),
 		})
 	}
 
 	return warnings
+}
+
+func describeSOPSChange(change sops.Change) string {
+	switch {
+	case change.Kind == sops.KindSymlink:
+		return fmt.Sprintf("symlink %s; it is not followed, so SOPS-encrypted files behind it are not compared", change.Status)
+	case change.Status == sops.StatusMoved:
+		return "SOPS-encrypted data moved to another file; the content is the same"
+	default:
+		return fmt.Sprintf("SOPS-encrypted data %s; it is never decrypted, so the difference is not shown", change.Status)
+	}
 }
 
 // changedSOPSObjects compares with opts.base. Without one flate picks its own

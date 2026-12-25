@@ -98,10 +98,25 @@ func TestChanges(t *testing.T) {
 			nil,
 			[]string{"removed Secret demo/db"},
 		},
-		"moved without a change": {
+		"moved to another directory": {
 			map[string]string{"a.yaml": secret("db", "MQ==")},
 			map[string]string{"b/c.yaml": secret("db", "MQ==")},
+			[]string{"moved Secret demo/db"},
+		},
+		"contents of two overlays swapped": {
+			map[string]string{"x/a.yaml": secret("db", "MQ=="), "y/a.yaml": secret("db", "Mg==")},
+			map[string]string{"x/a.yaml": secret("db", "Mg=="), "y/a.yaml": secret("db", "MQ==")},
+			[]string{"changed Secret demo/db"},
+		},
+		"SOPS metadata behind an alias": {
 			nil,
+			map[string]string{"a.yaml": "x: &meta\n  mac: " + macPrefix + "MQ==]\nkind: Secret\nmetadata: {name: db, namespace: demo}\nsops: *meta\n"},
+			[]string{"added Secret demo/db"},
+		},
+		"encrypted data in an unknown structure": {
+			nil,
+			map[string]string{"a.yaml": "kind: List\nitems:\n  - sops:\n      mac: " + macPrefix + "MQ==]\n"},
+			[]string{"added File /a.yaml"},
 		},
 		"only one document of a file changed": {
 			map[string]string{"a.yaml": secret("one", "MQ==") + "---\n" + secret("two", "MQ==")},
@@ -152,46 +167,66 @@ func TestChanges(t *testing.T) {
 	}
 }
 
-func TestChanges_SymlinkRetargetedToAnotherSecret(t *testing.T) {
-	dir := t.TempDir()
-	runGit(t, dir, "init", "-q", "-b", "main")
-	writeFiles(t, dir, map[string]string{"one": secret("one", "MQ=="), "two": secret("two", "MQ==")})
-	link := filepath.Join(dir, "current.yaml")
-	if err := os.Symlink("one", link); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, dir, "add", "-A")
-	runGit(t, dir, "commit", "-q", "-m", "base")
-	if err := os.Remove(link); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("two", link); err != nil {
-		t.Fatal(err)
-	}
-
-	changes, err := Changes(context.Background(), dir, "HEAD")
-	if err != nil {
-		t.Fatalf("Changes: %v", err)
-	}
-	if len(changes) != 1 || changes[0].Name != "two" || changes[0].Status != model.StatusAdded {
-		t.Errorf("changes = %+v, want Secret two", changes)
-	}
-}
-
-// A pull request can commit a symlink that points outside the repository.
-func TestChanges_NeverFollowsASymlinkOutOfTheRepository(t *testing.T) {
+// Symlinks are never followed: a pull request can point them anywhere. Since
+// kustomize does follow them, a changed one can swap encrypted files unseen.
+func TestChanges_ChangedSymlink(t *testing.T) {
 	outside := t.TempDir()
 	writeFiles(t, outside, map[string]string{"s.yaml": secret("outside", "MQ==")})
-	dir := t.TempDir()
-	runGit(t, dir, "init", "-q", "-b", "main")
-	runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-	if err := os.Symlink(filepath.Join(outside, "s.yaml"), filepath.Join(dir, "a.yaml")); err != nil {
-		t.Fatal(err)
-	}
 
-	changes, err := Changes(context.Background(), dir, "HEAD")
-	if err == nil || len(changes) != 0 {
-		t.Errorf("changes = %+v, err = %v, want an error and no content", changes, err)
+	cases := map[string]struct {
+		files              map[string]string
+		oldTarget, newLink string
+		want               []Change
+	}{
+		"file": {
+			map[string]string{"one": secret("one", "MQ=="), "two": secret("two", "MQ==")}, "one", "two",
+			[]Change{{Status: model.StatusChanged, Kind: "Symlink", Name: "current"}},
+		},
+		"directory": {
+			map[string]string{"one/s.yaml": secret("db", "MQ=="), "two/s.yaml": secret("db", "Mg==")}, "one", "two",
+			[]Change{{Status: model.StatusChanged, Kind: "Symlink", Name: "current"}},
+		},
+		"new and outside the repository": {
+			map[string]string{"one": secret("one", "MQ==")}, "", filepath.Join(outside, "s.yaml"),
+			[]Change{{Status: model.StatusAdded, Kind: "Symlink", Name: "current"}},
+		},
+		"removed": {
+			map[string]string{"one": secret("one", "MQ==")}, "one", "",
+			[]Change{{Status: model.StatusRemoved, Kind: "Symlink", Name: "current"}},
+		},
+		"no encrypted file in the repository": {
+			map[string]string{"one": plain, "two": plain}, "one", "two", nil,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			link := filepath.Join(dir, "current")
+			runGit(t, dir, "init", "-q", "-b", "main")
+			writeFiles(t, dir, tc.files)
+			if tc.oldTarget != "" {
+				if err := os.Symlink(tc.oldTarget, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runGit(t, dir, "add", "-A")
+			runGit(t, dir, "commit", "-q", "-m", "base")
+			if tc.oldTarget != "" {
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.newLink != "" {
+				if err := os.Symlink(tc.newLink, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got, err := Changes(context.Background(), dir, "HEAD")
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("changes = %+v, err = %v, want %+v", got, err, tc.want)
+			}
+		})
 	}
 }
 

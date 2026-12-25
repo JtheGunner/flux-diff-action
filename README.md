@@ -241,8 +241,9 @@ Honest limits:
 - **SOPS is not diffable.** Only ciphertext is available, so changes inside
   encrypted values cannot be shown. flux-diff compares the encrypted files of the
   whole repository with the base revision and names every object that was added,
-  changed or removed (kind, namespace and name, or the file path when there is no
-  such object). Encrypted objects that did not change are not mentioned. Without
+  changed, moved or removed (kind, namespace and name, or the file path when there is no
+  such object). Symlinks are not followed: a changed link is named too when the
+  repository holds encrypted files. Encrypted objects that did not change are not mentioned. Without
   `--base` this check cannot run; the report says so if the repository holds
   encrypted files.
 - **Free-form messages** (warnings, failure reasons, stderr lines) contain

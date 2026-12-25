@@ -16,8 +16,10 @@ type ChangedFile struct {
 	// Path is relative to the repository root, with forward slashes.
 	Path string
 	// BaseObject names the blob in the revision; empty when the revision holds
-	// no regular file at Path.
+	// neither a regular file nor a symlink at Path.
 	BaseObject string
+	// BaseIsSymlink says that BaseObject holds the target of a symlink.
+	BaseIsSymlink bool
 }
 
 // ChangedFiles lists the files that differ between rev and the working tree of
@@ -95,8 +97,12 @@ func parseRawDiff(listing []byte) ([]ChangedFile, error) {
 		}
 
 		file := ChangedFile{Path: parts[i+1]}
-		if fields[0] == "100644" || fields[0] == "100755" {
+		switch fields[0] {
+		case "100644", "100755":
 			file.BaseObject = fields[2]
+		case "120000":
+			file.BaseObject = fields[2]
+			file.BaseIsSymlink = true
 		}
 		files = append(files, file)
 	}
