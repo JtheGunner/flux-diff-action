@@ -135,7 +135,7 @@ jobs:
 
       - uses: JtheGunner/flux-diff-action@<full commit SHA>
         with:
-          version: v0.1.0          # flux-diff release tag; required, "latest" is rejected
+          version: v0.3.0          # flux-diff release tag; required, "latest" is rejected
           path: .                  # directory of the Flux manifests
 ```
 
@@ -243,9 +243,9 @@ Honest limits:
   ConfigMap with empty or placeholder values. flux-diff names each such unit in
   every comment, also when the pull request does not touch it. List a stand-in with
   the same kind, name and namespace and with dummy values under `supply` to render
-  it and to remove the notice. Not
-  recognised: Secrets that a kustomize generator builds from encrypted files or
-  that a name prefix or suffix renames.
+  it and to remove the notice. Not recognised: objects that a kustomize generator
+  builds from encrypted files, that a name prefix or suffix renames, whose name is
+  encrypted as well, or that are part of an encrypted `kind: List`.
 - **SOPS is not diffable.** Only ciphertext is available, so changes inside
   encrypted values cannot be shown. flux-diff compares the encrypted files of the
   whole repository with the base revision and names every object that was added,
