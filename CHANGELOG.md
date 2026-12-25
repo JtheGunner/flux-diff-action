@@ -13,6 +13,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run time of each flate process. A hung flate is killed and the comment reports
   the run as failed with the reason, instead of the job hanging until its own
   time limit with no comment.
+- Every SOPS-encrypted object that differs between base and head is named as
+  "SOPS (partial)", also when it is new, removed or in an untracked file. flux-diff
+  compares the ciphertext itself, because flate 0.8 no longer mentions encrypted
+  Secrets that are skipped in its output. Nothing is decrypted and only kind,
+  namespace and name (or the file path) are shown.
+
+### Changed
+
+- flate is bumped from v0.7.3 to v0.8.0, which is now also the minimum version.
+  v0.8.1 to v0.8.3 are left out on purpose: `flate build` reports existing
+  Kustomizations as "not found" there.
+- Encrypted Secrets that a pull request does not touch no longer add a notice to
+  every comment, and `--strict` no longer fails because of them.
+
+### Fixed
+
+- `flate diff` no longer hangs when a SOPS-encrypted Secret and a `supply` Secret
+  have the same name and the rendered HelmRelease changes.
 
 ## [0.2.0] - 2026-11-16
 

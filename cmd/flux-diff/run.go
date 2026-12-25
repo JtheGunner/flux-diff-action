@@ -18,6 +18,7 @@ import (
 	"github.com/JtheGunner/flux-diff-action/internal/gitrev"
 	"github.com/JtheGunner/flux-diff-action/internal/guard"
 	"github.com/JtheGunner/flux-diff-action/internal/model"
+	"github.com/JtheGunner/flux-diff-action/internal/sops"
 )
 
 // Output formats accepted by --format.
@@ -138,6 +139,8 @@ func runDiff(ctx context.Context, opts runOptions, out io.Writer) error {
 		}
 	}
 
+	raw.Warnings = append(raw.Warnings, sopsWarnings(ctx, opts, raw.Warnings)...)
+
 	// Mask before anything is formatted, written or put into an error.
 	masked := masker.MaskResult(raw)
 	known := masker.KnownValues(raw)
@@ -165,6 +168,70 @@ func findBrokenInBothSides(ctx context.Context, opts runOptions, cfg config.Conf
 	}
 
 	return flate.BrokenInBothSides(diff.Failures, built), nil
+}
+
+// sopsWarnings reports every SOPS-encrypted object that differs between the base
+// and the working tree. flate's output never shows them, so without this check
+// a pull request that only changes an encrypted Secret would read as "no
+// changes". A check that cannot run is reported as well. Objects flate already
+// named in reported are left out.
+func sopsWarnings(ctx context.Context, opts runOptions, reported []model.Warning) []model.Warning {
+	changes, err := changedSOPSObjects(ctx, opts)
+	if err != nil {
+		return []model.Warning{{
+			Code:    model.CodeSOPSUnreadable,
+			Message: fmt.Sprintf("changes to SOPS-encrypted files could not be checked: %v", err),
+		}}
+	}
+
+	type object struct{ kind, namespace, name string }
+	named := map[object]bool{}
+	for _, warning := range reported {
+		if warning.Code == model.CodeSOPSUnreadable {
+			named[object{warning.Kind, warning.Namespace, warning.Name}] = true
+		}
+	}
+
+	var warnings []model.Warning
+	for _, change := range changes {
+		if named[object{change.Kind, change.Namespace, change.Name}] {
+			continue
+		}
+		warnings = append(warnings, model.Warning{
+			Code: model.CodeSOPSUnreadable, Kind: change.Kind, Namespace: change.Namespace, Name: change.Name,
+			Message: fmt.Sprintf("SOPS-encrypted data %s; it is never decrypted, so the difference is not shown", change.Status),
+		})
+	}
+
+	return warnings
+}
+
+// changedSOPSObjects compares with opts.base. Without one flate picks its own
+// baseline, which is not known here: that is only an error when the repository
+// holds encrypted files at all.
+func changedSOPSObjects(ctx context.Context, opts runOptions) ([]sops.Change, error) {
+	root := opts.repoRoot
+	if root == "" {
+		resolved, err := gitrev.ResolveRoot(ctx, opts.path)
+		if err != nil {
+			return nil, err
+		}
+		root = resolved
+	}
+
+	if opts.base != "" {
+		return sops.Changes(ctx, root, opts.base)
+	}
+
+	encrypted, err := sops.AnyEncrypted(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	if encrypted {
+		return nil, errors.New("no --base given")
+	}
+
+	return nil, nil
 }
 
 // timeoutResult is the outcome of a run whose flate process was killed after

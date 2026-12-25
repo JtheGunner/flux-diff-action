@@ -1,6 +1,9 @@
 # flate hangs on a SOPS Secret plus a supplied Secret
 
-`flate diff` (tested with v0.7.3) can spin at about 200% CPU and never finish.
+`flate diff` v0.7.3 can spin at about 200% CPU and never finish. The hang is fixed
+in flate v0.8.0 ([home-operations/flate#1606](https://github.com/home-operations/flate/pull/1606)),
+where the script reports that it did not reproduce.
+
 This directory holds a script that builds a small repository showing it. It is a
 reproduction for bug reports and for checking a newer flate; it is not part of
 the Go test suite.
@@ -35,7 +38,7 @@ finishes in about a second.
 | A parent Flux Kustomization that points at the Kustomization holding the HelmRelease | `clusters/apps.yaml` → `apps/velero.yaml` |
 
 With `--base HEAD` (no change) or without `--supply` flate returns immediately.
-flate prints `SOPSUnreadable … supply dummy values for references;
+flate v0.7.3 prints `SOPSUnreadable … supply dummy values for references;
 re-encryption cannot be compared` for the encrypted Secret.
 
 All Secret values are fake. The SOPS file only has the shape of an encrypted
@@ -44,6 +47,6 @@ file and is marked `FAKE-DO-NOT-USE`.
 ## Effect on flux-diff
 
 flux-diff passes the `supply` paths from `.flux-diff.yaml` to flate, so a
-repository that follows the advice to supply stand-ins for SOPS Secrets can hit
-this. The `flate-timeout` input (default 10 minutes) ends such a run and reports
+repository that follows the advice to supply stand-ins for SOPS Secrets could hit
+this with flate v0.7.3. flux-diff now requires v0.8.0. The `flate-timeout` input (default 10 minutes) still ends any run that hangs and reports
 it as failed in the pull request comment.

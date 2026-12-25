@@ -34,7 +34,7 @@ var (
 
 // keyListingCodes are the warning codes whose detail lines list key names.
 var keyListingCodes = map[string]bool{
-	"SOPSUnreadable": true,
+	model.CodeSOPSUnreadable: true,
 }
 
 // rawOutput mirrors the JSON document flate prints on stdout.

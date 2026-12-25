@@ -1,0 +1,228 @@
+package sops
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/JtheGunner/flux-diff-action/internal/model"
+)
+
+const macPrefix = "ENC[AES256_GCM,data:"
+
+func secret(name, payload string) string {
+	return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: " + name + "\n  namespace: demo\n" +
+		"stringData:\n  password: " + macPrefix + payload + ",type:str]\n" +
+		"sops:\n  mac: " + macPrefix + payload + ",type:str]\n  version: 3.10.2\n"
+}
+
+const plain = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: demo\nstringData:\n  password: FAKE-DO-NOT-USE\n"
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+
+	cmd := exec.Command("git", append([]string{
+		"-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+	}, args...)...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// changedBetween commits base, replaces the tree with head (uncommitted) and
+// returns the reported changes as "status kind namespace/name".
+func changedBetween(t *testing.T, base, head map[string]string) []string {
+	t.Helper()
+
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	writeFiles(t, dir, base)
+	runGit(t, dir, "add", "-A")
+	runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+	for name := range base {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFiles(t, dir, head)
+
+	changes, err := Changes(context.Background(), dir, "HEAD")
+	if err != nil {
+		t.Fatalf("Changes: %v", err)
+	}
+
+	var got []string
+	for _, c := range changes {
+		got = append(got, strings.TrimSpace(string(c.Status)+" "+c.Kind+" "+c.Namespace+"/"+c.Name))
+	}
+
+	return got
+}
+
+func TestChanges(t *testing.T) {
+	cases := map[string]struct {
+		base, head map[string]string
+		want       []string
+	}{
+		"changed": {
+			map[string]string{"a.yaml": secret("db", "MQ==")},
+			map[string]string{"a.yaml": secret("db", "Mg==")},
+			[]string{"changed Secret demo/db"},
+		},
+		"added, untracked and outside the manifest path": {
+			nil,
+			map[string]string{"deep/er/a.yaml": secret("db", "MQ==")},
+			[]string{"added Secret demo/db"},
+		},
+		"removed": {
+			map[string]string{"a.yaml": secret("db", "MQ==")},
+			nil,
+			[]string{"removed Secret demo/db"},
+		},
+		"moved without a change": {
+			map[string]string{"a.yaml": secret("db", "MQ==")},
+			map[string]string{"b/c.yaml": secret("db", "MQ==")},
+			nil,
+		},
+		"only one document of a file changed": {
+			map[string]string{"a.yaml": secret("one", "MQ==") + "---\n" + secret("two", "MQ==")},
+			map[string]string{"a.yaml": secret("one", "MQ==") + "---\n" + secret("two", "Mg==")},
+			[]string{"changed Secret demo/two"},
+		},
+		"same name in two overlays, one changed": {
+			map[string]string{"x/a.yaml": secret("db", "MQ=="), "y/a.yaml": secret("db", "Mg==")},
+			map[string]string{"x/a.yaml": secret("db", "MQ=="), "y/a.yaml": secret("db", "Mw==")},
+			[]string{"changed Secret demo/db"},
+		},
+		"encrypted in the head only": {
+			map[string]string{"a.yaml": plain},
+			map[string]string{"a.yaml": secret("db", "MQ==")},
+			[]string{"added Secret demo/db"},
+		},
+		"files without a name use their path": {
+			nil,
+			map[string]string{
+				"app.env":     "PASSWORD=" + macPrefix + "MQ==]\nsops_version=3.10.2\nsops_mac=" + macPrefix + "MQ==]\n",
+				"app.ini":     "[db]\npassword = " + macPrefix + "MQ==]\n\n[sops]\nmac = " + macPrefix + "MQ==]\n",
+				"values.yaml": "password: " + macPrefix + "MQ==]\nsops:\n  mac: " + macPrefix + "MQ==]\n",
+				"blob.json":   `{"data": "` + macPrefix + `MQ==]", "sops": {"mac": "` + macPrefix + `MQ==]"}}`,
+			},
+			[]string{"added File /app.env", "added File /app.ini", "added File /blob.json", "added File /values.yaml"},
+		},
+		"encrypted file that is not valid YAML": {
+			nil,
+			map[string]string{"a.yaml": "a: [\n" + secret("db", "MQ==")},
+			[]string{"added File /a.yaml"},
+		},
+		"plain Secret and documentation": {
+			nil,
+			map[string]string{
+				"a.yaml":    plain,
+				"README.md": "# SOPS\n\n```yaml\nsops:\n  mac: " + macPrefix + "MQ==]\n```\n",
+			},
+			nil,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := changedBetween(t, tc.base, tc.head); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("changes = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestChanges_SymlinkRetargetedToAnotherSecret(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	writeFiles(t, dir, map[string]string{"one": secret("one", "MQ=="), "two": secret("two", "MQ==")})
+	link := filepath.Join(dir, "current.yaml")
+	if err := os.Symlink("one", link); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", "-A")
+	runGit(t, dir, "commit", "-q", "-m", "base")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("two", link); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := Changes(context.Background(), dir, "HEAD")
+	if err != nil {
+		t.Fatalf("Changes: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Name != "two" || changes[0].Status != model.StatusAdded {
+		t.Errorf("changes = %+v, want Secret two", changes)
+	}
+}
+
+// A pull request can commit a symlink that points outside the repository.
+func TestChanges_NeverFollowsASymlinkOutOfTheRepository(t *testing.T) {
+	outside := t.TempDir()
+	writeFiles(t, outside, map[string]string{"s.yaml": secret("outside", "MQ==")})
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+	if err := os.Symlink(filepath.Join(outside, "s.yaml"), filepath.Join(dir, "a.yaml")); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := Changes(context.Background(), dir, "HEAD")
+	if err == nil || len(changes) != 0 {
+		t.Errorf("changes = %+v, err = %v, want an error and no content", changes, err)
+	}
+}
+
+func TestChanges_UnknownRevisionIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+
+	for _, rev := range []string{"no-such-revision", "--output=x", ""} {
+		if _, err := Changes(context.Background(), dir, rev); err == nil {
+			t.Errorf("revision %q: want an error", rev)
+		}
+	}
+}
+
+func TestAnyEncrypted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  bool
+	}{
+		"encrypted": {map[string]string{"x/a.yaml": secret("db", "MQ==")}, true},
+		"plain":     {map[string]string{"a.yaml": plain}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			runGit(t, dir, "init", "-q", "-b", "main")
+			writeFiles(t, dir, tc.files)
+
+			got, err := AnyEncrypted(context.Background(), dir)
+			if err != nil || got != tc.want {
+				t.Errorf("AnyEncrypted = %t, %v, want %t", got, err, tc.want)
+			}
+		})
+	}
+}

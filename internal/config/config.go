@@ -308,7 +308,7 @@ func within(root, path string) bool {
 // Verified against "flate diff --help" of the flate version in
 // FlateDefaultsCheckedAgainst. Re-check this list whenever flate.PinnedVersion
 // changes, then update that constant.
-const FlateDefaultsCheckedAgainst = "v0.7.3"
+const FlateDefaultsCheckedAgainst = "v0.8.0"
 
 var flateDefaultStripAttr = []string{"helm.sh/chart", "checksum/", "app.kubernetes.io/version", "chart"}
 

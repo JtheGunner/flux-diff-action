@@ -142,7 +142,7 @@ jobs:
 | | Input | Default | Meaning |
 |---|---|---|---|
 | 🏷️ | `version` | required | flux-diff release to run; its checksum is verified before use |
-| 🧰 | `flate-version` | `v0.7.3` | flate release; only versions with a checksum built into flux-diff |
+| 🧰 | `flate-version` | `v0.8.0` | flate release; only versions with a checksum built into flux-diff |
 | 📁 | `path` | `.` | directory of the Flux manifests |
 | ⚙️ | `config` | `.flux-diff.yaml` | configuration file name inside `path` |
 | 🔀 | `base` | merge base | revision to compare against |
@@ -225,8 +225,8 @@ allowMissingKinds: [Certificate]
   `password` is not masked because a value like `word` exists. Limit: a secret
   value shorter than 8 characters that is embedded in a key name stays visible
   there. Keys inside `Secret` objects are always masked strictly.
-- flux-diff never decrypts SOPS. Encrypted inputs stay unresolved and the unit
-  is reported as partial.
+- flux-diff never decrypts SOPS. Encrypted inputs stay unresolved, and every
+  SOPS-encrypted object that a pull request changes is reported as partial.
 
 Honest limits:
 
@@ -239,7 +239,12 @@ Honest limits:
   hanging until its own time limit. Raise `flate-timeout` for repositories that
   render very large Helm charts; set the job's `timeout-minutes` above it.
 - **SOPS is not diffable.** Only ciphertext is available, so changes inside
-  encrypted values cannot be shown.
+  encrypted values cannot be shown. flux-diff compares the encrypted files of the
+  whole repository with the base revision and names every object that was added,
+  changed or removed (kind, namespace and name, or the file path when there is no
+  such object). Encrypted objects that did not change are not mentioned. Without
+  `--base` this check cannot run; the report says so if the repository holds
+  encrypted files.
 - **Free-form messages** (warnings, failure reasons, stderr lines) contain
   nothing beyond what flate prints, which names keys and objects but not
   values. They are only as safe as flate's text. A `kind: List` that wraps
@@ -255,6 +260,9 @@ Honest limits:
 - Only the working tree at `--path` is compared against `--base`; other head
   revisions are not supported yet.
 - flate versions are limited to those with a checksum built into flux-diff.
+  Currently that is only v0.8.0: older releases can hang on SOPS-encrypted Secrets
+  that are also supplied, and v0.8.1 to v0.8.3 can report existing Kustomizations
+  as "not found" when flux-diff builds the head.
 - A unit that is broken in the same way in the base and the head revision (for
   example a `spec.path` that never existed) cannot be diffed, and flate's diff
   does not mention it. flux-diff therefore also runs `flate build` on the head

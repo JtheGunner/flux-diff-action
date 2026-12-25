@@ -257,7 +257,7 @@ func TestAction_ReportResultWarnsByDefaultAndFailsOnRequest(t *testing.T) {
 
 func TestAction_ValidateInputsAcceptsPreReleaseTagsOnly(t *testing.T) {
 	base := map[string]string{
-		"INPUT_FLATE_VERSION": "v0.7.3", "INPUT_MAX_SIZE": "65000", "INPUT_FAIL_ON_ERROR": "false",
+		"INPUT_FLATE_VERSION": "v0.8.0", "INPUT_MAX_SIZE": "65000", "INPUT_FAIL_ON_ERROR": "false",
 		"INPUT_FLATE_TIMEOUT": "10m", "INPUT_CONFIG": ".flux-diff.yaml", "EVENT_NAME": "pull_request",
 	}
 	cases := map[string]int{
