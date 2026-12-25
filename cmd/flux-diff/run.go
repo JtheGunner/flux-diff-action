@@ -210,6 +210,8 @@ func describeSOPSChange(change sops.Change) string {
 	switch {
 	case change.Kind == sops.KindSymlink:
 		return fmt.Sprintf("symlink %s; it is not followed, so SOPS-encrypted files behind it are not compared", change.Status)
+	case change.Status == sops.StatusUnreadable:
+		return "the changed file could not be read, so SOPS-encrypted data in it is not compared"
 	case change.Status == sops.StatusMoved:
 		return "SOPS-encrypted data moved to another file; the content is the same"
 	default:

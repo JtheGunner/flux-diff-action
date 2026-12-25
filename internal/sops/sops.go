@@ -27,8 +27,8 @@ import (
 	"github.com/JtheGunner/flux-diff-action/internal/model"
 )
 
-// maxFileBytes bounds how much of one changed file is read. A larger file is an
-// error, never silently skipped.
+// maxFileBytes bounds how much of one changed file is read. A larger file is
+// reported as unreadable, never silently skipped.
 const maxFileBytes = 32 << 20
 
 // kindFile is the kind of an encrypted file that holds no named object, for
@@ -42,6 +42,9 @@ const KindSymlink = "Symlink"
 // StatusMoved marks an encrypted object whose content is the same but whose
 // file path differs. It can matter: the file may now belong to another cluster.
 const StatusMoved model.Status = "moved"
+
+// StatusUnreadable marks a changed file that could not be compared.
+const StatusUnreadable model.Status = "unreadable"
 
 const ciphertextPrefix = "ENC["
 
@@ -87,34 +90,30 @@ func Changes(ctx context.Context, root, rev string) ([]Change, error) {
 	defer func() { _ = tree.Close() }()
 
 	base, head := objects{}, objects{}
-	var links []Change
+	var links, unreadable []Change
 	for _, file := range files {
-		var before []byte
-		if file.BaseObject != "" {
-			before, err = gitrev.ReadObject(ctx, root, file.BaseObject, maxFileBytes)
-			if err != nil {
-				return nil, fmt.Errorf("read %s from the base revision: %w", file.Path, err)
-			}
+		// One file that cannot be read must not hide the changes in the others.
+		old, err := readBaseFile(ctx, root, file)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		oldTarget := ""
-		if file.BaseIsSymlink {
-			oldTarget = string(before)
-		} else {
-			base.add(file.Path, before)
+		var now entry
+		if err == nil {
+			now, err = readWorkingFile(tree, file.Path)
 		}
-
-		now, newTarget, err := readWorkingFile(tree, file.Path)
 		if err != nil {
-			return nil, err
+			unreadable = append(unreadable, Change{Status: StatusUnreadable, Kind: kindFile, Name: file.Path})
+			continue
 		}
-		head.add(file.Path, now)
 
-		if status := linkStatus(oldTarget, newTarget); status != "" {
+		base.add(file.Path, old.content)
+		head.add(file.Path, now.content)
+		if status := linkStatus(old.linkTarget, now.linkTarget); status != "" {
 			links = append(links, Change{Status: status, Kind: KindSymlink, Name: file.Path})
 		}
 	}
 
-	changes := compare(base, head)
+	changes := append(unreadable, compare(base, head)...)
 	if len(links) > 0 {
 		// Links are not followed, so what a changed link does to encrypted files
 		// is unknown. Without any encrypted file there is nothing to report.
@@ -128,6 +127,29 @@ func Changes(ctx context.Context, root, rev string) ([]Change, error) {
 	}
 
 	return changes, nil
+}
+
+// entry is the content of a regular file or the target of a symlink. Both are
+// empty when the path does not exist or is something else.
+type entry struct {
+	content    []byte
+	linkTarget string
+}
+
+func readBaseFile(ctx context.Context, root string, file gitrev.ChangedFile) (entry, error) {
+	if file.BaseObject == "" {
+		return entry{}, nil
+	}
+
+	content, err := gitrev.ReadObject(ctx, root, file.BaseObject, maxFileBytes)
+	if err != nil {
+		return entry{}, fmt.Errorf("read %s from the base revision: %w", file.Path, err)
+	}
+	if file.BaseIsSymlink {
+		return entry{linkTarget: string(content)}, nil
+	}
+
+	return entry{content: content}, nil
 }
 
 func linkStatus(before, now string) model.Status {
@@ -144,7 +166,7 @@ func linkStatus(before, now string) model.Status {
 }
 
 // AnyEncrypted reports whether the working tree at root holds an encrypted
-// file.
+// file. A manifest that cannot be read counts as one.
 func AnyEncrypted(ctx context.Context, root string) (bool, error) {
 	files, err := gitrev.WorkingFiles(ctx, root)
 	if err != nil {
@@ -158,12 +180,15 @@ func AnyEncrypted(ctx context.Context, root string) (bool, error) {
 	defer func() { _ = tree.Close() }()
 
 	for _, name := range files {
-		content, _, err := readWorkingFile(tree, name)
+		file, err := readWorkingFile(tree, name)
 		if err != nil {
-			return false, err
+			if isManifest(name) {
+				return true, nil
+			}
+			continue
 		}
 		found := objects{}
-		found.add(name, content)
+		found.add(name, file.content)
 		if len(found) > 0 {
 			return true, nil
 		}
@@ -172,55 +197,61 @@ func AnyEncrypted(ctx context.Context, root string) (bool, error) {
 	return false, nil
 }
 
-// readWorkingFile returns the content of a regular file, or the target of a
-// symlink, which is never followed. Both are empty when the path does not exist
-// or is something else.
-func readWorkingFile(tree *os.Root, name string) (content []byte, linkTarget string, err error) {
-	local := filepath.FromSlash(name)
+// readWorkingFile reads a path of the working tree without following symlinks.
+func readWorkingFile(tree *os.Root, name string) (entry, error) {
+	// A file below something that is no longer a directory is gone. Reading it
+	// would go through a symlink that replaced the directory.
+	for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+		info, err := tree.Lstat(filepath.FromSlash(parent))
+		if err == nil && !info.IsDir() {
+			return entry{}, nil
+		}
+	}
 
+	local := filepath.FromSlash(name)
 	info, err := tree.Lstat(local)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, "", nil
+		return entry{}, nil
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot read %s", name)
+		return entry{}, fmt.Errorf("cannot read %s", name)
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
 		target, err := tree.Readlink(local)
 		if err != nil {
-			return nil, "", fmt.Errorf("cannot read %s", name)
+			return entry{}, fmt.Errorf("cannot read %s", name)
 		}
 
-		return nil, target, nil
+		return entry{linkTarget: target}, nil
 	}
 	if !info.Mode().IsRegular() {
-		return nil, "", nil
+		return entry{}, nil
 	}
 
 	file, err := tree.Open(local)
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot read %s", name)
+		return entry{}, fmt.Errorf("cannot read %s", name)
 	}
 	defer func() { _ = file.Close() }()
 
-	content, err = io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	content, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot read %s", name)
+		return entry{}, fmt.Errorf("cannot read %s", name)
 	}
 	if len(content) > maxFileBytes {
-		return nil, "", fmt.Errorf("%s exceeds %d bytes", name, maxFileBytes)
+		return entry{}, fmt.Errorf("%s exceeds %d bytes", name, maxFileBytes)
 	}
 
-	return content, "", nil
+	return entry{content: content}, nil
 }
 
 // add records the encrypted objects of one file.
 func (o objects) add(name string, content []byte) {
-	if !bytes.Contains(content, []byte(ciphertextPrefix)) || !bytes.Contains(content, []byte("mac")) {
+	if !looksEncrypted(content) {
 		return
 	}
 
-	found, unreadable := 0, false
+	recognised, unknown := 0, false
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
 	for {
 		var node yaml.Node
@@ -230,27 +261,34 @@ func (o objects) add(name string, content []byte) {
 		}
 		if err != nil {
 			// The rest of the file cannot be read as objects.
-			unreadable = true
+			unknown = true
 			break
-		}
-		if !isEncrypted(&node) {
-			continue
 		}
 
 		raw, err := yaml.Marshal(&node)
 		if err != nil {
 			raw = content
 		}
-		o.put(identify(&node, name), name, string(raw))
-		found++
+		switch {
+		case isEncrypted(&node):
+			o.put(identify(&node, name), name, string(raw))
+			recognised++
+		case looksEncrypted(raw):
+			unknown = true
+		}
 	}
 
 	// Whatever looks encrypted but was not recognised is reported as a whole
 	// file instead of being dropped.
-	unknown := isManifest(name) && bytes.Contains(content, []byte("sops")) && (unreadable || found == 0)
-	if unknown || (found == 0 && flatMACPattern.Match(content)) {
+	if (unknown && isManifest(name)) || (recognised == 0 && flatMACPattern.Match(content)) {
 		o.put(ref{kind: kindFile, name: name}, name, string(content))
 	}
+}
+
+// looksEncrypted is a cheap test that every SOPS file passes. Text about SOPS
+// can pass it too.
+func looksEncrypted(content []byte) bool {
+	return bytes.Contains(content, []byte(ciphertextPrefix)) && bytes.Contains(content, []byte("sops"))
 }
 
 func (o objects) put(key ref, path, content string) {
@@ -274,15 +312,23 @@ func isEncrypted(root *yaml.Node) bool {
 	return mac != nil && mac.Kind == yaml.ScalarNode && strings.HasPrefix(mac.Value, ciphertextPrefix)
 }
 
-// identify names the object in a document, or the file when it holds none.
+// identify names the object in a document, or the file when it has no readable
+// name.
 func identify(root *yaml.Node, file string) ref {
 	metadata := child(root, "metadata")
-	kind, name := scalar(child(root, "kind")), scalar(child(metadata, "name"))
-	if kind == "" || name == "" {
+	object := ref{
+		kind:      scalar(child(root, "kind")),
+		namespace: scalar(child(metadata, "namespace")),
+		name:      scalar(child(metadata, "name")),
+	}
+	// Without encrypted_regex SOPS encrypts these fields as well. Ciphertext is
+	// no name and must not be shown.
+	encrypted := strings.Contains(object.kind+object.namespace+object.name, ciphertextPrefix)
+	if object.kind == "" || object.name == "" || encrypted {
 		return ref{kind: kindFile, name: file}
 	}
 
-	return ref{kind: kind, namespace: scalar(child(metadata, "namespace")), name: name}
+	return object
 }
 
 func child(node *yaml.Node, key string) *yaml.Node {

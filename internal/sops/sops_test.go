@@ -20,6 +20,14 @@ func secret(name, payload string) string {
 		"sops:\n  mac: " + macPrefix + payload + ",type:str]\n  version: 3.10.2\n"
 }
 
+// fullyEncrypted is a Secret encrypted without encrypted_regex.
+func fullyEncrypted(payload string) string {
+	value := macPrefix + payload + ",type:str]\n"
+
+	return "apiVersion: " + value + "kind: " + value + "metadata:\n  name: " + value + "  namespace: " + value +
+		"sops:\n  mac: " + value + "  version: 3.10.2\n"
+}
+
 const plain = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: demo\nstringData:\n  password: FAKE-DO-NOT-USE\n"
 
 func runGit(t *testing.T, dir string, args ...string) {
@@ -59,7 +67,8 @@ func changedBetween(t *testing.T, base, head map[string]string) []string {
 	runGit(t, dir, "add", "-A")
 	runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
 	for name := range base {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		top, _, _ := strings.Cut(name, "/")
+		if err := os.RemoveAll(filepath.Join(dir, top)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -148,6 +157,31 @@ func TestChanges(t *testing.T) {
 			map[string]string{"a.yaml": "a: [\n" + secret("db", "MQ==")},
 			[]string{"added File /a.yaml"},
 		},
+		"names encrypted as well": {
+			map[string]string{"a.yaml": fullyEncrypted("MQ==")},
+			map[string]string{"a.yaml": fullyEncrypted("Mg==")},
+			[]string{"changed File /a.yaml"},
+		},
+		"SOPS metadata without a checksum": {
+			nil,
+			map[string]string{"a.yaml": "kind: Secret\nstringData:\n  k: " + macPrefix + "MQ==]\nsops:\n  version: 3.10.2\n"},
+			[]string{"added File /a.yaml"},
+		},
+		"unrecognised document next to a recognised one": {
+			nil,
+			map[string]string{"a.yaml": secret("db", "MQ==") + "---\nkind: Secret\nstringData:\n  k: " + macPrefix + "MQ==]\nsops: {}\n"},
+			[]string{"added File /a.yaml", "added Secret demo/db"},
+		},
+		"directory replaced by a file": {
+			map[string]string{"a/s.yaml": secret("db", "MQ=="), "b.yaml": secret("other", "MQ==")},
+			map[string]string{"a": "x", "b.yaml": secret("other", "Mg==")},
+			[]string{"removed Secret demo/db", "changed Secret demo/other"},
+		},
+		"file too large to read": {
+			map[string]string{"b.yaml": secret("other", "MQ==")},
+			map[string]string{"big.bin": strings.Repeat("x", maxFileBytes+1), "b.yaml": secret("other", "Mg==")},
+			[]string{"unreadable File /big.bin", "changed Secret demo/other"},
+		},
 		"plain Secret and documentation": {
 			nil,
 			map[string]string{
@@ -230,6 +264,31 @@ func TestChanges_ChangedSymlink(t *testing.T) {
 	}
 }
 
+func TestChanges_DirectoryReplacedByASymlink(t *testing.T) {
+	outside := t.TempDir()
+	writeFiles(t, outside, map[string]string{"s.yaml": secret("db", "MQ==")})
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	writeFiles(t, dir, map[string]string{"a/s.yaml": secret("db", "MQ=="), "b.yaml": secret("other", "MQ==")})
+	runGit(t, dir, "add", "-A")
+	runGit(t, dir, "commit", "-q", "-m", "base")
+	if err := os.RemoveAll(filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Changes(context.Background(), dir, "HEAD")
+	want := []Change{
+		{Status: model.StatusRemoved, Kind: "Secret", Namespace: "demo", Name: "db"},
+		{Status: model.StatusAdded, Kind: "Symlink", Name: "a"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("changes = %+v, err = %v, want %+v", got, err, want)
+	}
+}
+
 func TestChanges_UnknownRevisionIsAnError(t *testing.T) {
 	dir := t.TempDir()
 	runGit(t, dir, "init", "-q", "-b", "main")
@@ -246,8 +305,10 @@ func TestAnyEncrypted(t *testing.T) {
 		files map[string]string
 		want  bool
 	}{
-		"encrypted": {map[string]string{"x/a.yaml": secret("db", "MQ==")}, true},
-		"plain":     {map[string]string{"a.yaml": plain}, false},
+		"encrypted":                             {map[string]string{"x/a.yaml": secret("db", "MQ==")}, true},
+		"plain":                                 {map[string]string{"a.yaml": plain}, false},
+		"large binary without encrypted files":  {map[string]string{"big.bin": strings.Repeat("x", maxFileBytes+1)}, false},
+		"large manifest that cannot be checked": {map[string]string{"big.yaml": strings.Repeat("x", maxFileBytes+1)}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
