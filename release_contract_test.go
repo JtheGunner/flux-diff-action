@@ -9,7 +9,7 @@ import (
 )
 
 // goreleaserFile is the part of .goreleaser.yaml that the action's
-// "Install flux-diff" step depends on.
+// "Download flux-diff" step depends on.
 type goreleaserFile struct {
 	Builds []struct {
 		Env     []string `yaml:"env"`

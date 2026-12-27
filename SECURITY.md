@@ -18,7 +18,8 @@ Examples of in-scope problems:
   log, error message);
 - a way for a pull request to weaken its own checks, for example through
   `.flux-diff.yaml`;
-- a download that is run without its checksum being verified.
+- a download that is run without its checksum being verified, or a flux-diff
+  archive that the Action runs without its build provenance being verified.
 
 Problems in flate itself belong to the
 [flate project](https://github.com/home-operations/flate).

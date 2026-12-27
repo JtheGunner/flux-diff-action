@@ -65,6 +65,8 @@ it in a throw-away sandbox repository after a flux-diff release exists.
 7. **Tampered download.** Re-run with a `version` whose `checksums.txt` does not
    match its archive (for example in a copy of the release).
    - The job fails before running anything from the archive.
+   - With a matching `checksums.txt` but an archive that the release workflow did
+     not build, the job fails in the step "Verify flux-diff provenance".
 
 ## Cleaning up
 

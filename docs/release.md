@@ -29,7 +29,10 @@ GitHub release of the tag:
 these names, so they must not change.
 
 The workflow also creates a signed build provenance attestation for the
-archives and `checksums.txt`.
+archives and `checksums.txt`. The action refuses an archive without it. It
+expects the attestation to come from `.github/workflows/release.yaml` on a
+GitHub-hosted runner, for the tag being installed, so renaming that workflow or
+moving it to a self-hosted runner breaks the installation.
 
 ## Before tagging
 
@@ -66,8 +69,10 @@ sha256sum -c checksums.txt          # on macOS: shasum -a 256 -c checksums.txt
 Verify the build provenance of an archive and of the checksum file:
 
 ```sh
-gh attestation verify flux-diff_0.1.0_linux_amd64.tar.gz --repo JtheGunner/flux-diff-action
-gh attestation verify checksums.txt --repo JtheGunner/flux-diff-action
+gh attestation verify flux-diff_0.1.0_linux_amd64.tar.gz --repo JtheGunner/flux-diff-action \
+  --signer-workflow JtheGunner/flux-diff-action/.github/workflows/release.yaml --source-ref refs/tags/v0.1.0
+gh attestation verify checksums.txt --repo JtheGunner/flux-diff-action \
+  --signer-workflow JtheGunner/flux-diff-action/.github/workflows/release.yaml --source-ref refs/tags/v0.1.0
 ```
 
 A matching checksum only proves the file was not corrupted; the attestation

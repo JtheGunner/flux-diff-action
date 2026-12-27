@@ -24,7 +24,8 @@ jobs:
 
       # Pin action references to a full commit SHA, not to a tag or branch.
       # No token input is needed: the action uses the workflow's GITHUB_TOKEN,
-      # limited by the permissions block above, and only in the comment step.
+      # limited by the permissions block above, and only to verify the build
+      # provenance of flux-diff and to write the comment.
       - uses: JtheGunner/flux-diff-action@<full commit SHA> # v<version>
         with:
           version: v<version> # flux-diff release tag; "latest" is rejected
