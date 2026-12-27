@@ -10,7 +10,7 @@
 [![Go](https://img.shields.io/badge/go-1.27-3776ab?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![GitHub Action](https://img.shields.io/badge/GitHub-Action-0ea5e9?style=flat-square&logo=githubactions&logoColor=white)](action.yml)
 [![Secrets](https://img.shields.io/badge/secrets-masked-8b5cf6?style=flat-square)](#-masking-guarantees)
-[![Status](https://img.shields.io/badge/status-v0.1-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Status](https://img.shields.io/github/v/release/JtheGunner/flux-diff-action?style=flat-square&label=status&color=f59e0b)](CHANGELOG.md)
 
 </div>
 
