@@ -26,6 +26,8 @@ type actionFile struct {
 			Uses string            `yaml:"uses"`
 			Run  string            `yaml:"run"`
 			Env  map[string]string `yaml:"env"`
+
+			ContinueOnError string `yaml:"continue-on-error"`
 		} `yaml:"steps"`
 	} `yaml:"runs"`
 	Inputs map[string]struct {
@@ -102,17 +104,20 @@ func TestWorkflows_UsesArePinnedToCommitSHAsWithVersionComment(t *testing.T) {
 	}
 }
 
-func TestAction_TokenOnlyReachesTheCommentStep(t *testing.T) {
+func TestAction_TokenOnlyReachesTheVerifyAndCommentSteps(t *testing.T) {
 	action, raw := loadAction(t)
 
+	tokenVariable := map[string]string{"Verify flux-diff provenance": "GH_TOKEN", "Post comment": "GITHUB_TOKEN"}
 	for _, step := range action.Runs.Steps {
-		_, hasToken := step.Env["GITHUB_TOKEN"]
-		if hasToken != (step.Name == "Post comment") {
-			t.Errorf("step %q: GITHUB_TOKEN in env = %v", step.Name, hasToken)
+		for key, value := range step.Env {
+			hasToken := strings.Contains(value, "github.token")
+			if want := key == tokenVariable[step.Name]; hasToken != want {
+				t.Errorf("step %q: %s holds the token = %v, want %v", step.Name, key, hasToken, want)
+			}
 		}
 	}
-	if strings.Count(raw, "github.token")+strings.Count(raw, "secrets.") != 1 {
-		t.Error("the token must be referenced exactly once")
+	if strings.Count(raw, "github.token")+strings.Count(raw, "secrets.") != len(tokenVariable) {
+		t.Errorf("the token must be referenced exactly %d times", len(tokenVariable))
 	}
 	if strings.Contains(raw, "pull_request_target") && !strings.HasPrefix(strings.TrimSpace(commentLineWith(raw, "pull_request_target")), "#") {
 		t.Error("pull_request_target may only be mentioned in a comment")
@@ -293,8 +298,8 @@ func TestAction_ReportResultRequiresTheDiffStepToHaveRun(t *testing.T) {
 	t.Fatal("no step named Report result")
 }
 
-// installFixture lays out release assets and a curl stub that serves them, so
-// the "Install flux-diff" script runs without network access.
+// installFixture lays out release assets and a curl stub that serves them, and
+// a gh stub, so the install steps run without network access.
 type installFixture struct {
 	assets string
 	bin    string
@@ -352,21 +357,55 @@ func newInstallFixture(t *testing.T, version, checksumFor string) installFixture
 		t.Fatal(err)
 	}
 
+	ghStub := "#!/bin/sh\necho \"$* \" > \"$GH_ARGS_FILE\"\nexit \"${GH_EXIT:-0}\"\n"
+	if err := os.WriteFile(filepath.Join(fixture.bin, "gh"), []byte(ghStub), 0o700); err != nil { //nolint:gosec // test stub must be executable
+		t.Fatal(err)
+	}
+
 	return fixture
 }
 
-func (f installFixture) run(t *testing.T, version string) stepRun {
+// installSteps are the steps that bring flux-diff onto the runner, in order.
+var installSteps = []string{"Download flux-diff", "Verify flux-diff provenance", "Install flux-diff"}
+
+// run executes the install steps like the runner does: the first failing step
+// ends the job. verifyEnv changes the environment of the provenance check only.
+func (f installFixture) run(t *testing.T, version string, verifyEnv map[string]string) stepRun {
 	t.Helper()
 
-	return runStep(t, "Install flux-diff", 0, map[string]string{
-		"PATH":              f.bin + ":" + os.Getenv("PATH"),
-		"ASSET_DIR":         f.assets,
-		"RUNNER_TEMP":       f.temp,
-		"RUNNER_OS":         "Linux",
-		"RUNNER_ARCH":       "X64",
-		"ACTION_REPOSITORY": "octo/flux-diff-action",
-		"INPUT_VERSION":     version,
-	})
+	var run stepRun
+	for _, name := range installSteps {
+		env := map[string]string{
+			"PATH":              f.bin + ":" + os.Getenv("PATH"),
+			"ASSET_DIR":         f.assets,
+			"RUNNER_TEMP":       f.temp,
+			"RUNNER_OS":         "Linux",
+			"RUNNER_ARCH":       "X64",
+			"ACTION_REPOSITORY": "octo/flux-diff-action",
+			"INPUT_VERSION":     version,
+		}
+		if name == "Verify flux-diff provenance" {
+			env["GH_TOKEN"] = "FAKE-DO-NOT-USE"
+			env["GH_ARGS_FILE"] = f.ghArgsFile()
+			for key, value := range verifyEnv {
+				env[key] = value
+			}
+		}
+		run = runStep(t, name, 0, env)
+		if run.exitCode != 0 {
+			break
+		}
+	}
+
+	return run
+}
+
+func (f installFixture) ghArgsFile() string { return filepath.Join(f.temp, "gh-args") }
+
+func (f installFixture) binaryInstalled() bool {
+	_, err := os.Stat(filepath.Join(f.temp, "flux-diff-action", "bin", "flux-diff"))
+
+	return err == nil
 }
 
 func TestAction_InstallFluxDiffVerifiesTheChecksumBeforeExtracting(t *testing.T) {
@@ -386,7 +425,8 @@ func TestAction_InstallFluxDiffVerifiesTheChecksumBeforeExtracting(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			fixture := newInstallFixture(t, version, tc.checksum)
 
-			run := fixture.run(t, version)
+			// gh accepts everything here, so only the checksum can reject.
+			run := fixture.run(t, version, nil)
 
 			if run.exitCode != tc.wantExit {
 				t.Fatalf("exit = %d, want %d\n%s", run.exitCode, tc.wantExit, run.stdout)
@@ -394,11 +434,128 @@ func TestAction_InstallFluxDiffVerifiesTheChecksumBeforeExtracting(t *testing.T)
 			if combined := run.stdout + run.stderr; !strings.Contains(combined, tc.wantReason) {
 				t.Errorf("output %q lacks the failure reason %q", combined, tc.wantReason)
 			}
-			_, err := os.Stat(filepath.Join(fixture.temp, "flux-diff-action", "bin", "flux-diff"))
-			if installed := err == nil; installed != tc.wantBinary {
+			if installed := fixture.binaryInstalled(); installed != tc.wantBinary {
 				t.Errorf("binary installed = %v, want %v", installed, tc.wantBinary)
 			}
 		})
+	}
+}
+
+func TestAction_InstallFluxDiffRejectsAnArchiveWithoutProvenance(t *testing.T) {
+	const version = "v0.1.0-rc.1"
+
+	cases := map[string]struct {
+		verifyEnv  map[string]string
+		wantReason string
+	}{
+		"gh rejects the archive": {map[string]string{"GH_EXIT": "1"}, "no valid build provenance"},
+		"gh is not installed":    {map[string]string{"PATH": t.TempDir()}, "GitHub CLI (gh) is required"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// The checksum matches, so only the provenance check can reject.
+			fixture := newInstallFixture(t, version, "good")
+
+			run := fixture.run(t, version, tc.verifyEnv)
+
+			if run.exitCode == 0 {
+				t.Fatal("the install steps succeeded without valid provenance")
+			}
+			if !strings.Contains(run.stdout, tc.wantReason) {
+				t.Errorf("output %q lacks the failure reason %q", run.stdout, tc.wantReason)
+			}
+			if fixture.binaryInstalled() {
+				t.Error("the archive was extracted although its provenance was not verified")
+			}
+		})
+	}
+}
+
+func TestAction_ProvenanceIsBoundToTheReleaseWorkflowAndTag(t *testing.T) {
+	const version = "v0.1.0-rc.1"
+	fixture := newInstallFixture(t, version, "good")
+
+	if run := fixture.run(t, version, nil); run.exitCode != 0 {
+		t.Fatalf("exit = %d\n%s%s", run.exitCode, run.stdout, run.stderr)
+	}
+
+	args, err := os.ReadFile(fixture.ghArgsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"attestation verify ",
+		"--hostname github.com ",
+		"--repo octo/flux-diff-action ",
+		"--signer-workflow octo/flux-diff-action/.github/workflows/release.yaml ",
+		"--source-ref refs/tags/" + version + " ",
+		"--deny-self-hosted-runners ",
+	} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("gh arguments %q lack %q", args, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(".github", "workflows", "release.yaml")); err != nil {
+		t.Errorf("the signer workflow named by action.yml is missing: %v", err)
+	}
+}
+
+// Nothing may skip the provenance check or run the archive before it.
+func TestAction_InstallStepsRunFirstAndUnconditionally(t *testing.T) {
+	action, _ := loadAction(t)
+
+	for i, want := range append([]string{"Validate inputs"}, installSteps...) {
+		step := action.Runs.Steps[i]
+		if step.Name != want {
+			t.Fatalf("step %d = %q, want %q", i, step.Name, want)
+		}
+		if step.If != "" || step.ContinueOnError != "" {
+			t.Errorf("step %q must run unconditionally and fail the job", step.Name)
+		}
+	}
+}
+
+// TestAction_ProvenanceCheckWithRealGitHubCLI runs the check against the real
+// attestations of a published release. It needs the network and a token, so it
+// only runs when ATTESTATION_TEST_VERSION names a release (see e2e.yaml).
+func TestAction_ProvenanceCheckWithRealGitHubCLI(t *testing.T) {
+	version, token := os.Getenv("ATTESTATION_TEST_VERSION"), os.Getenv("GH_TOKEN")
+	if version == "" {
+		t.Skip("ATTESTATION_TEST_VERSION is not set")
+	}
+	if token == "" {
+		t.Fatal("GH_TOKEN is required")
+	}
+	env := map[string]string{
+		"RUNNER_TEMP": t.TempDir(), "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64",
+		"ACTION_REPOSITORY": "JtheGunner/flux-diff-action", "INPUT_VERSION": version,
+	}
+	if run := runStep(t, "Download flux-diff", 0, env); run.exitCode != 0 {
+		t.Fatalf("download %s: %s%s", version, run.stdout, run.stderr)
+	}
+	verify := func(version string) stepRun {
+		return runStep(t, "Verify flux-diff provenance", 0, map[string]string{
+			"RUNNER_TEMP": env["RUNNER_TEMP"], "ACTION_REPOSITORY": env["ACTION_REPOSITORY"],
+			"INPUT_VERSION": version, "GH_TOKEN": token,
+			"HOME": env["RUNNER_TEMP"], // gh writes its state below HOME
+		})
+	}
+
+	// The accepted release proves that the rejections below are not caused by
+	// a missing token or network.
+	if run := verify(version); run.exitCode != 0 {
+		t.Fatalf("the published archive was rejected: %s%s", run.stdout, run.stderr)
+	}
+	if run := verify("v0.0.0"); run.exitCode == 0 {
+		t.Error("the archive was accepted for a tag it was not built from")
+	}
+
+	archive := filepath.Join(env["RUNNER_TEMP"], "flux-diff-action", "flux-diff.tar.gz")
+	if err := os.WriteFile(archive, []byte("FAKE-ARCHIVE-WITHOUT-ATTESTATION"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if run := verify(version); run.exitCode == 0 {
+		t.Error("an archive without attestation was accepted")
 	}
 }
 

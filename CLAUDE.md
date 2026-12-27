@@ -11,7 +11,7 @@ Go CLI (`flux-diff`) plus a thin GitHub Action. It runs the [flate](https://gith
 - **No silent partial results.** A unit flate cannot fully render is reported as `partial` or `failed` with a reason; it is never dropped or shown as "no changes". flate's diff stays silent for a unit that is broken identically in base and head; an extra `flate build` of the head (through `guard.EnforceSkipKinds`) surfaces it as a notice (see README, Limits). That notice never carries the error text: such a unit has no objects in the diff, so its text cannot be masked; `flate.Build` drops it while parsing (`model.BrokenUnit` has no reason).
 - **Trusted configuration only.** The Action reads `.flux-diff.yaml` from the base revision, never from the PR head. Registry credentials are accepted only through `--registry-config`, never from the config file.
 - **Never touch the user's working tree.** Other revisions are read through git, never checked out in place.
-- **Verified downloads.** flate archives are checked against `internal/flate/checksums.txt` before extraction; flux-diff archives against the release `checksums.txt`.
+- **Verified downloads.** flate archives are checked against `internal/flate/checksums.txt` before extraction; flux-diff archives against the release `checksums.txt` and their build provenance attestation (release workflow of this repository, exact tag).
 - **Fixtures use fake secrets only**, clearly marked (e.g. `FAKE-DO-NOT-USE`).
 
 ## Layout
@@ -37,7 +37,7 @@ testdata/             flate output samples, golden files, e2e fixture
 - Run before handing off: `gofmt -l .`, `go vet ./...`, `golangci-lint run`, `go test ./...`.
 - Golden tests: update with `go test ./... -update`, then review the golden diff by hand before committing.
 - **Bumping flate** (`flate.PinnedVersion`, `MinVersion`, the `flate-version` default in `action.yml`, and the checksum lines in `internal/flate/checksums.txt`) is its own change. Re-verify digests as described in `checksums.txt`, refresh the samples in `testdata/flate`, and run the tests against the real binary. Also run `flate build` and `flate diff` on a real multi-Kustomization repository: v0.8.1 to v0.8.3 fail there with "not found" (see `internal/flate/version.go`).
-- `action.yml` rules: no `${{ }}` expression inside a `run:` script (use `env:`), `GITHUB_TOKEN` only in the comment step, third-party actions pinned to a full commit SHA.
+- `action.yml` rules: no `${{ }}` expression inside a `run:` script (use `env:`), the token only in the provenance step (for `gh`, before anything from the archive runs) and the comment step, third-party actions pinned to a full commit SHA.
 - Release asset names are a contract between `action.yml` and `.goreleaser.yaml`; change both together. Release steps are in `docs/release.md`.
 - PR-comment and CLI output is developer-facing: English.
 - Go package names are single lowercase words; files are `snake_case.go`.

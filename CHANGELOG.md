@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The Action verifies the build provenance attestation of the flux-diff archive
+  before it extracts anything. The attestation must come from the release
+  workflow of this repository and match the tag in `version`. The check uses the
+  GitHub CLI (`gh`) and the workflow token; self-hosted runners need `gh`
+  installed.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

@@ -9,7 +9,8 @@ author: JtheGunner
 # Security rules for this file:
 #   * No ${{ }} expression inside a `run:` script. Inputs and event data reach
 #     the scripts only through `env:` and are quoted there.
-#   * GITHUB_TOKEN is set in the environment of the comment step only.
+#   * The token is set in the environment of two steps only: the provenance check
+#     (used by gh, before anything from the archive runs) and the comment step.
 #   * Every third-party action is pinned to a full commit SHA.
 
 inputs:
@@ -85,7 +86,7 @@ runs:
         [[ "$INPUT_CONFIG" =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ && "$INPUT_CONFIG" != *..* ]] || { echo "::error::config must be a relative file name"; exit 1; }
         [[ "$EVENT_NAME" == "pull_request" ]] || { echo "::error::flux-diff only supports the pull_request event"; exit 1; }
 
-    - name: Install flux-diff
+    - name: Download flux-diff
       shell: bash
       env:
         ACTION_REPOSITORY: ${{ github.action_repository || github.repository }}
@@ -109,7 +110,34 @@ runs:
         else
           (cd "$dir" && printf '%s\n' "$expected" | shasum -a 256 -c -)
         fi
-        tar -xzf "$dir/$asset" -C "$dir/bin" flux-diff
+        mv "$dir/$asset" "$dir/flux-diff.tar.gz"
+
+    # checksums.txt comes from the same release as the archive, so it cannot
+    # reveal a replaced release. The attestation can: it is signed for this
+    # repository's release workflow and the tag it ran for.
+    - name: Verify flux-diff provenance
+      shell: bash
+      env:
+        ACTION_REPOSITORY: ${{ github.action_repository || github.repository }}
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        command -v gh >/dev/null 2>&1 || { echo "::error::the GitHub CLI (gh) is required to verify flux-diff"; exit 1; }
+        gh attestation verify "${RUNNER_TEMP}/flux-diff-action/flux-diff.tar.gz" \
+          --hostname github.com \
+          --repo "$ACTION_REPOSITORY" \
+          --signer-workflow "$ACTION_REPOSITORY/.github/workflows/release.yaml" \
+          --source-ref "refs/tags/$INPUT_VERSION" \
+          --deny-self-hosted-runners \
+          || { echo "::error::no valid build provenance for flux-diff $INPUT_VERSION"; exit 1; }
+
+    - name: Install flux-diff
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="${RUNNER_TEMP}/flux-diff-action"
+        tar -xzf "$dir/flux-diff.tar.gz" -C "$dir/bin" flux-diff
         chmod 0755 "$dir/bin/flux-diff"
 
     - name: Install flate

@@ -141,7 +141,7 @@ jobs:
 
 | | Input | Default | Meaning |
 |---|---|---|---|
-| 🏷️ | `version` | required | flux-diff release to run; its checksum is verified before use |
+| 🏷️ | `version` | required | flux-diff release to run; its checksum and build provenance are verified before use |
 | 🧰 | `flate-version` | `v0.8.0` | flate release; only versions with a checksum built into flux-diff |
 | 📁 | `path` | `.` | directory of the Flux manifests |
 | ⚙️ | `config` | `.flux-diff.yaml` | configuration file name inside `path` |
@@ -156,8 +156,12 @@ The step output `outcome` is `created`, `updated` or `step-summary`.
 - **One comment per PR.** It is found by a hidden marker and edited on every push.
 - **Fork PRs** have a read-only token. They get the diff in the job's step
   summary instead of a comment.
-- **`GITHUB_TOKEN`** is the workflow's default token. It reaches only the step
-  that writes the comment, and only needs `pull-requests: write`.
+- **`GITHUB_TOKEN`** is the workflow's default token. It reaches only two
+  steps: the one that verifies the build provenance of flux-diff with the GitHub
+  CLI, before anything from the archive runs, and the one that writes the
+  comment. It only needs `pull-requests: write`.
+- **Self-hosted runners** need the GitHub CLI (`gh`) for the provenance check.
+  GitHub-hosted runners include it.
 - `pull_request_target` is **not supported**: it would run with a write token
   next to untrusted code.
 
@@ -171,12 +175,16 @@ The step output `outcome` is `created`, `updated` or `step-summary`.
   by whatever you pin.
 - **flux-diff** is downloaded from the release of this repository and checked
   against the `checksums.txt` of the same release. That detects corruption and
-  mixed-up assets, but not a compromised release: whoever can replace the
-  archive can replace the checksum file too.
-- The stronger controls are to pin the action to a **full commit SHA**, to use
-  a release `version` you have reviewed, and to verify the build provenance
-  attestation of the release (`gh attestation verify`, see
-  [docs/release.md](docs/release.md)).
+  mixed-up assets, but not a replaced release: whoever can replace the archive
+  can replace the checksum file too.
+- The action therefore also verifies the **build provenance attestation** of the
+  archive. It must be signed for the release workflow of this repository, run on
+  a GitHub-hosted runner for exactly the tag in `version`. If either check fails,
+  the job stops before anything is extracted.
+- An attestation does not protect against malicious code in the repository
+  itself. Pin the action to a **full commit SHA** and use a release `version` you
+  have reviewed.
+- For the CLI, verify the archive yourself, see [docs/release.md](docs/release.md).
 
 See [docs/e2e-acceptance.md](docs/e2e-acceptance.md) for a manual acceptance run.
 
