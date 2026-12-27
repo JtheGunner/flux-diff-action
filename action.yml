@@ -124,10 +124,13 @@ runs:
       run: |
         set -euo pipefail
         command -v gh >/dev/null 2>&1 || { echo "::error::the GitHub CLI (gh) is required to verify flux-diff"; exit 1; }
+        # `uses:` ignores the case of owner and repository, --signer-workflow does
+        # not. The signer is therefore matched as a case-insensitive pattern.
+        signer="https://github.com/$ACTION_REPOSITORY/.github/workflows/release.yaml@refs/tags/$INPUT_VERSION"
         gh attestation verify "${RUNNER_TEMP}/flux-diff-action/flux-diff.tar.gz" \
           --hostname github.com \
           --repo "$ACTION_REPOSITORY" \
-          --signer-workflow "$ACTION_REPOSITORY/.github/workflows/release.yaml" \
+          --cert-identity-regex "(?i)^${signer//./\\.}\$" \
           --source-ref "refs/tags/$INPUT_VERSION" \
           --deny-self-hosted-runners \
           || { echo "::error::no valid build provenance for flux-diff $INPUT_VERSION"; exit 1; }

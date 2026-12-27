@@ -1,4 +1,4 @@
-# Release contract with action.yml ("Install flux-diff"): assets are named
+# Release contract with action.yml ("Download flux-diff"): assets are named
 # flux-diff_<version without v>_<os>_<arch>.tar.gz, hold the flux-diff binary
 # at the archive root, and checksums.txt lists "<sha256>  <asset file name>".
 # release_contract_test.go guards these names.

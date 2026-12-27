@@ -15,7 +15,6 @@ on:
   pull_request:
     paths:
       - action.yml
-      - action_test.go
       - .github/workflows/e2e.yaml
       - testdata/e2e/**
 
@@ -39,25 +38,3 @@ jobs:
         with:
           version: ${{ vars.E2E_FLUX_DIFF_VERSION }}
           path: testdata/e2e
-
-  # Runs the provenance check of action.yml with the real GitHub CLI: it must
-  # accept the published archive and reject one without a matching attestation.
-  provenance:
-    if: ${{ vars.E2E_FLUX_DIFF_VERSION != '' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      - name: Verify provenance with the real GitHub CLI
-        env:
-          ATTESTATION_TEST_VERSION: ${{ vars.E2E_FLUX_DIFF_VERSION }}
-          GH_TOKEN: ${{ github.token }}
-        run: go test -count=1 -v -run '^TestAction_ProvenanceCheckWithRealGitHubCLI$' .

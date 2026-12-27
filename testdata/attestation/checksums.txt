@@ -1,0 +1,3 @@
+70b170d29bc0b2ecd4616ba7abf9313dd898c8abcfc12f4aecf79fcb5781c07f  flux-diff_0.3.0_darwin_arm64.tar.gz
+57c917b332cc392f30aadd0d0849a34c47021b0685617230bb5b62b055040e32  flux-diff_0.3.0_linux_amd64.tar.gz
+c5181d80a72a8aa73fa9e00c978ec893ca43ab584211918de0a6b3d89daf205c  flux-diff_0.3.0_linux_arm64.tar.gz
